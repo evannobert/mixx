@@ -7533,9 +7533,10 @@ void MainComponent::syncActiveCloudProject (const juce::File& savedFile, bool is
     const auto stem = juce::File::createLegalFileName (activeCloudProjectTitle.isNotEmpty() ? activeCloudProjectTitle : savedFile.getFileNameWithoutExtension());
     const auto zipFile = syncDir.getChildFile (stem + "_" + juce::String (juce::Time::currentTimeMillis()) + ".zip");
 
+    engine.capturePluginStates();
     ProjectPackage::Result pkgRes;
     juce::String pkgErr;
-    if (! ProjectPackage::exportZip (engine.getSong(), stem, zipFile, pkgRes, pkgErr))
+    if (! ProjectPackage::exportZip (engine.getSong(), stem, zipFile, pkgRes, pkgErr, &engine.getPluginHost()))
     {
         ui::postHint ({ tr ("vibez.audio cloud sync failed"), pkgErr, false, false }, 5000);
         return;
@@ -7834,7 +7835,7 @@ void MainComponent::exportPackage()
                                   safe->engine.capturePluginStates();
                                   ProjectPackage::Result result;
                                   juce::String error;
-                                  if (! ProjectPackage::exportZip (safe->engine.getSong(), stem, zip, result, error))
+                                  if (! ProjectPackage::exportZip (safe->engine.getSong(), stem, zip, result, error, &safe->engine.getPluginHost()))
                                   {
                                       juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, tr ("Could not save"), error);
                                       return;
@@ -10422,9 +10423,10 @@ void MainComponent::openVibezMessages()
             if (stem.endsWithIgnoreCase (ProjectFile::extension))
                 stem = stem.dropLastCharacters (juce::String (ProjectFile::extension).length());
             writtenZip = targetFolder.getChildFile (stem + ".zip");
+            engine.capturePluginStates();
             ProjectPackage::Result result;
             juce::String error;
-            return ProjectPackage::exportZip (engine.getSong(), stem, writtenZip, result, error);
+            return ProjectPackage::exportZip (engine.getSong(), stem, writtenZip, result, error, &engine.getPluginHost());
         };
         cb.currentProjectName = [this] { return projectName; };
         cb.currentProjectBpm = [this] { return engine.getSong().bpm; };
@@ -10465,9 +10467,10 @@ void MainComponent::saveToVibezAudio()
         if (stem.endsWithIgnoreCase (ProjectFile::extension))
             stem = stem.dropLastCharacters (juce::String (ProjectFile::extension).length());
         writtenZip = targetFolder.getChildFile (stem + ".zip");
+        engine.capturePluginStates();
         ProjectPackage::Result result;
         juce::String error;
-        if (! ProjectPackage::exportZip (engine.getSong(), stem, writtenZip, result, error))
+        if (! ProjectPackage::exportZip (engine.getSong(), stem, writtenZip, result, error, &engine.getPluginHost()))
         {
             ui::postHint ({ tr ("vibez.audio save failed"), error, false, false });
             return false;

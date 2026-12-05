@@ -106,7 +106,7 @@ ForeignPlugin::Format pluginFormatFromPath (const std::string& path)
         return ForeignPlugin::Format::vst3;
     if (endsWith (p, ".clap"))
         return ForeignPlugin::Format::clap;
-    if (endsWith (p, ".dll"))
+    if (endsWith (p, ".dll") || endsWith (p, ".vst"))
         return ForeignPlugin::Format::vst2;
     return ForeignPlugin::Format::none;
 }

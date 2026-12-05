@@ -2352,7 +2352,7 @@ Song importFlp (const flp::Project& input, const FlpImportOptions& options)
                      || (plugin == "harmor" && def.instrument == InstrumentKind::harmor))
                 ++r.converted[c.pluginName];
             else if (plugin == "fruity wrapper" && def.plugin.foreign.format == ForeignPlugin::Format::none)
-                ++r.unsupported["mixx Wrapper (plugin state not readable)"]; // e.g. a wrapper version newer than 12
+                ++r.unsupported["Fruity Wrapper (plugin state not readable)"]; // e.g. a wrapper version newer than 12
             else if ((plugin == "midi out" && def.instrument == InstrumentKind::midiOut)
                      || (plugin == "fruity voltage controller" && def.instrument == InstrumentKind::voltage)
                      || (plugin == "dashboard" && def.instrument == InstrumentKind::dashboard))
@@ -3121,7 +3121,7 @@ Song importFlp (const flp::Project& input, const FlpImportOptions& options)
                     made->plugin.foreign = std::move (foreign);
                     made->plugin.detached = flDetached (slot.wrapperFlags); // (0xD4 flag 0x4, issue #116)
                 }
-                else if (slot.plugin == "mixx Mobile Rack FX")
+                else if (slot.plugin == "FL Studio Mobile Rack FX")
                 {
                     // round 190fn (FLM coverage effects-0048): the rack's effect modules on the .flm importer's engines
                     made = flmRackFxSlot (slot.state, options.report);
@@ -3138,9 +3138,9 @@ Song importFlp (const flp::Project& input, const FlpImportOptions& options)
                 if (! made)
                 {
                     // the ones that don't touch audio (controllers, visualizers, notes) aren't missed
-                    static const char* silent[] = { "Fruity Peak Controller", "mixx X-Y Controller", "Control Surface",
-                                                    "mixx NoteBook 2", "mixx NoteBook", "Edison",
-                                                    "Fruity Formula Controller", "mixx LSD" };
+                    static const char* silent[] = { "Fruity Peak Controller", "Fruity X-Y Controller", "Control Surface",
+                                                    "Fruity NoteBook 2", "Fruity NoteBook", "Edison",
+                                                    "Fruity Formula Controller", "Fruity LSD" };
                     const auto harmless = std::any_of (std::begin (silent), std::end (silent), [&] (const char* n) { return slot.plugin == n; });
 
                     // FL plugins with nothing to reproduce here (vendor lighting, discontinued bridges): the note says why (round 165g)
@@ -3151,7 +3151,7 @@ Song importFlp (const flp::Project& input, const FlpImportOptions& options)
                         continue;
                     }
                     if (options.report != nullptr && ! harmless)
-                        ++options.report->droppedEffects[slot.plugin == "Fruity Wrapper" ? std::string ("mixx Wrapper (plugin state not readable)")
+                        ++options.report->droppedEffects[slot.plugin == "Fruity Wrapper" ? std::string ("Fruity Wrapper (plugin state not readable)")
                                                                                           : slot.plugin];
                     continue;
                 }

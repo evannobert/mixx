@@ -161,12 +161,12 @@ const std::vector<EffectEngine>& effectEngines()
         { EffectKind::vocodex, "Vocodex", fl, false },
         { EffectKind::equo, "EQUO", fl, false },
         { EffectKind::distructor, "Distructor", fl, false },
-        { EffectKind::lovePhilter, "mixx Love Philter", fl, false },
+        { EffectKind::lovePhilter, "Fruity Love Philter", fl, false },
         { EffectKind::grossBeat, "Gross Beat", fl, false },
-        { EffectKind::convolver, "mixx Convolver", fl, false },
+        { EffectKind::convolver, "Fruity Convolver", fl, false },
         { EffectKind::flPitchShifter, "Pitch Shifter", own, false },
         { EffectKind::vintagePhaser, "Vintage Phaser", own, false },
-        { EffectKind::squeeze, "mixx Squeeze", own, false },
+        { EffectKind::squeeze, "Fruity Squeeze", own, false },
         { EffectKind::rhythmGain, "", own, false },
         { EffectKind::newtone, "", own, false }, // out of beta in round 165g (REA_rodada165g-flnewt165)
         { EffectKind::newtime, "", own, false }, // out of beta in round 167b (REA_rodada167b)

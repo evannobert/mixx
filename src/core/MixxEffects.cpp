@@ -1697,7 +1697,7 @@ std::vector<std::string> flPluginsForEffect (EffectKind kind)
         case EffectKind::transmitter: return { "Transmitter" };
         case EffectKind::flTransporter: return { "Transporter" };
         case EffectKind::visualizer: return { "ZGameEditor Visualizer" };
-        case EffectKind::xyController: return { "mixx X-Y Controller" };
+        case EffectKind::xyController: return { "Fruity X-Y Controller" };
         case EffectKind::xyzController: return {}; // (mixx's X-Y-Z Controller: name from REA_rodada164a)
         case EffectKind::controlSurface: return { "Control Surface" };
         case EffectKind::limiter:
@@ -1889,7 +1889,7 @@ std::optional<FlParamMap> effectParamFromFl (const std::string& pluginName, int 
 }
 std::optional<float> controllerConstantOutput (const std::string& pluginName, const std::vector<std::uint8_t>& d, int output)
 {
-    if (pluginName == "mixx X-Y Controller")
+    if (pluginName == "Fruity X-Y Controller")
     {
         if (d.size() < 44 || output < 0 || output > 1)
             return std::nullopt;

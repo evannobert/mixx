@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -26,18 +27,48 @@ struct OutputTarget
     std::string name;  // "Out 1 - Out 2", "Out 3"
 };
 
+// Disambiguates duplicate or blank device output names with a 1-based index, leaving unique names untouched.
+inline std::vector<std::string> numberedOutputNames (const std::vector<std::string>& channelNames)
+{
+    std::vector<std::string> base;
+    std::vector<std::string> lowerKeys;
+    base.reserve (channelNames.size());
+    lowerKeys.reserve (channelNames.size());
+    for (std::size_t i = 0; i < channelNames.size(); ++i)
+    {
+        const auto& raw = channelNames[i];
+        std::size_t b = 0, e = raw.size();
+        while (b < e && std::isspace ((unsigned char) raw[b]))
+            ++b;
+        while (e > b && std::isspace ((unsigned char) raw[e - 1]))
+            --e;
+        auto name = b < e ? raw.substr (b, e - b) : "Out " + std::to_string (i + 1);
+        std::string key;
+        key.reserve (name.size());
+        for (const char ch : name)
+            key += (char) std::tolower ((unsigned char) ch);
+        base.push_back (std::move (name));
+        lowerKeys.push_back (std::move (key));
+    }
+    for (std::size_t i = 0; i < base.size(); ++i)
+        if (std::count (lowerKeys.begin(), lowerKeys.end(), lowerKeys[i]) > 1)
+            base[i] += " " + std::to_string (i + 1);
+    return base;
+}
+
 // The choices for a device whose output channels are called `channelNames`: the stereo pairs (1-2, 3-4, ...)
 // first, then every channel alone (mono, sum), like inputSources() lists inputs.
 inline std::vector<OutputTarget> outputTargets (const std::vector<std::string>& channelNames)
 {
+    const auto names = numberedOutputNames (channelNames);
     std::vector<OutputTarget> out;
-    const auto count = (int) channelNames.size();
+    const auto count = (int) names.size();
 
     for (int c = 0; c + 1 < count; c += 2)
-        out.push_back ({ c, OutputMode::stereo, channelNames[(std::size_t) c] + " - " + channelNames[(std::size_t) c + 1] });
+        out.push_back ({ c, OutputMode::stereo, names[(std::size_t) c] + " - " + names[(std::size_t) c + 1] });
 
     for (int c = 0; c < count; ++c)
-        out.push_back ({ c, OutputMode::monoSum, channelNames[(std::size_t) c] });
+        out.push_back ({ c, OutputMode::monoSum, names[(std::size_t) c] });
 
     return out;
 }
@@ -66,8 +97,9 @@ inline std::string outputTargetName (int channel, OutputMode mode, const std::ve
     if (channel < 0)
         return "(none)";
 
+    const auto names = numberedOutputNames (channelNames);
     auto nameOf = [&] (int c) {
-        return c < (int) channelNames.size() ? channelNames[(std::size_t) c] : "Out " + std::to_string (c + 1);
+        return c < (int) names.size() ? names[(std::size_t) c] : "Out " + std::to_string (c + 1);
     };
 
     std::string name = mode == OutputMode::stereo ? nameOf (channel) + " - " + nameOf (channel + 1) : nameOf (channel);
@@ -79,7 +111,7 @@ inline std::string outputTargetName (int channel, OutputMode mode, const std::ve
     else if (mode == OutputMode::monoRight)
         name += " (mono, R)";
 
-    if (! outputAvailable (channel, mode, (int) channelNames.size()))
+    if (! outputAvailable (channel, mode, (int) names.size()))
         name += " (missing)";
 
     return name;

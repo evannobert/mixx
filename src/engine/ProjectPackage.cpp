@@ -11,6 +11,7 @@
 #include "core/ProjectSafety.h"
 #include "core/StandIns.h"
 #include "engine/ExternalDaw.h"
+#include "engine/ExternalDawExport.h"
 #include "engine/Mp3Format.h"
 #include "engine/ProjectFile.h"
 #include "engine/SampleLibrary.h"
@@ -106,7 +107,8 @@ juce::MemoryBlock buildMidiBytes (const Song& original)
 }
 } // namespace
 
-bool exportZip (const Song& song, const juce::String& projectName, const juce::File& zip, Result& result, juce::String& error)
+bool exportZip (const Song& song, const juce::String& projectName, const juce::File& zip, Result& result, juce::String& error,
+                PluginHost* pluginHost)
 {
     result = {};
     const auto plan = safety::packagePlan (song, "samples");
@@ -160,10 +162,8 @@ bool exportZip (const Song& song, const juce::String& projectName, const juce::F
 
     // mixx project (.flp) so mixx can open the package directly
     {
-        flpexport::Options flOpts;
-        flOpts.lynxOnly = flpexport::LynxOnly::substitute;
-        if (const auto fl = findFlStudio(); fl.installDir.isDirectory())
-            flOpts.flFactoryData = fl.installDir.getFullPathName().toStdString();
+        const auto thawed = freeze::thawed (song);
+        auto flOpts = flstudio::optionsFor (pluginHost, flpexport::LynxOnly::substitute, thawed);
         flOpts.sampleSeconds = sampleSeconds;
         flOpts.samplePath = [&] (const std::string& path) -> std::string {
             if (const auto it = relink.find (path); it != relink.end())
@@ -171,7 +171,7 @@ bool exportZip (const Song& song, const juce::String& projectName, const juce::F
             return path;
         };
         flpexport::Report flReport;
-        const auto flpBytes = flpexport::exportFlp (freeze::thawed (song), flOpts, flReport);
+        const auto flpBytes = flpexport::exportFlp (thawed, flOpts, flReport);
         if (! flpBytes.empty())
             builder.addEntry (new juce::MemoryInputStream (flpBytes.data(), flpBytes.size(), true), 9, name + ".flp", now);
     }

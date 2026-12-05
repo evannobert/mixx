@@ -82,20 +82,20 @@ constexpr FlGenerator flGenerators[] = {
     { InstrumentKind::sytrus, "Sytrus", false },           { InstrumentKind::harmor, "Harmor", false },
     { InstrumentKind::gms, "GMS", false },                 { InstrumentKind::morphine, "Morphine", false },
     { InstrumentKind::ogun, "Ogun", false },               { InstrumentKind::minisynth, "MiniSynth", false },
-    { InstrumentKind::dx10, "mixx DX10", false },        { InstrumentKind::kepler, "Kepler", false },
+    { InstrumentKind::dx10, "Fruity DX10", false },      { InstrumentKind::kepler, "Kepler", false },
     { InstrumentKind::poizone, "PoiZone", false },         { InstrumentKind::fruitkick, "Fruit Kick", false },
     { InstrumentKind::bassdrum, "BassDrum", false },       { InstrumentKind::toxic, "Toxic Biohazard", false },
     { InstrumentKind::threeosc, "3x Osc", true },          { InstrumentKind::autogun, "Autogun", false },
     { InstrumentKind::transistorbass, "Transistor Bass", false }, { InstrumentKind::simsynth, "SimSynth", false },
     { InstrumentKind::wasp, "Wasp", false },               { InstrumentKind::plucked, "Plucked!", false },
     { InstrumentKind::beepmap, "BeepMap", false },         { InstrumentKind::sawer, "Sawer", false },
-    { InstrumentKind::flkeys, "mixx Keys", false },          { InstrumentKind::granulizer, "mixx Granulizer", true },
-    { InstrumentKind::drumaxx, "Drumaxx", false },         { InstrumentKind::slayer, "mixx Guitar", false },
-    { InstrumentKind::fruitydance, "mixx Dance", false }, { InstrumentKind::directwave, "DirectWave", false },
-    { InstrumentKind::midiOut, "MIDI Out", false },        { InstrumentKind::voltage, "mixx Voltage Controller", false },
-    { InstrumentKind::dashboard, "Dashboard", false },     { InstrumentKind::videoplayer, "mixx Video Player", false },
+    { InstrumentKind::flkeys, "FL Keys", false },          { InstrumentKind::granulizer, "Fruity Granulizer", true },
+    { InstrumentKind::drumaxx, "Drumaxx", false },         { InstrumentKind::slayer, "FL Slayer", false },
+    { InstrumentKind::fruitydance, "Fruity Dance", false }, { InstrumentKind::directwave, "DirectWave", false },
+    { InstrumentKind::midiOut, "MIDI Out", false },        { InstrumentKind::voltage, "Fruity Voltage Controller", false },
+    { InstrumentKind::dashboard, "Dashboard", false },     { InstrumentKind::videoplayer, "Fruity Video Player", false },
     { InstrumentKind::keplerExo, "Kepler Exo", false },    { InstrumentKind::wavetraveller, "Wave Traveller", true },
-    { InstrumentKind::fruityslicer, "mixx Slicer", false },
+    { InstrumentKind::fruityslicer, "Fruity Slicer", false },
     { InstrumentKind::slicex, "Slicex", false },
     { InstrumentKind::fpc, "FPC", false },
 };
@@ -213,7 +213,7 @@ const std::uint8_t parametricEq2Default[354] = {
 std::optional<std::pair<std::string, std::vector<std::uint8_t>>> substituteFor (const EffectSlot& slot)
 {
     if (slot.kind == EffectKind::limiter)
-        return std::pair { std::string ("mixx Limiter"), std::vector<std::uint8_t> (std::begin (fruityLimiterDefault), std::end (fruityLimiterDefault)) };
+        return std::pair { std::string ("Fruity Limiter"), std::vector<std::uint8_t> (std::begin (fruityLimiterDefault), std::end (fruityLimiterDefault)) };
     return std::nullopt;
 }
 
@@ -313,18 +313,16 @@ std::vector<std::uint8_t> parametricEq2DefaultState()
 
 std::optional<std::pair<std::string, std::vector<std::uint8_t>>> nativeLookState (const EffectSlot& s)
 {
-    if (s.look == 0)
-        return std::nullopt;
     switch (s.kind)
     {
         case EffectKind::parametricEq:
             if (peqfl::lawOf (s.params) != peqfl::Law::peq2)
                 return std::nullopt;
-            return std::pair { std::string ("mixx Parametric EQ 2"), flstate::parametricEq2 (s.params, parametricEq2DefaultState()) };
-        case EffectKind::fruityMultiband: return std::pair { std::string ("mixx Multiband Compressor"), flstate::multiband (s.params) };
-        case EffectKind::stereoEnhancer: return std::pair { std::string ("mixx Stereo Enhancer"), flstate::stereoEnhancer (s.params) };
-        case EffectKind::fruitySoftClipper: return std::pair { std::string ("mixx Soft Clipper"), flstate::softClipper (s.params) };
-        case EffectKind::fruityLimiter: return std::pair { std::string ("mixx Limiter"), flstate::limiter (s.params, fruityLimiterDefaultState()) };
+            return std::pair { std::string ("Fruity Parametric EQ 2"), flstate::parametricEq2 (s.params, parametricEq2DefaultState()) };
+        case EffectKind::fruityMultiband: return std::pair { std::string ("Fruity Multiband Compressor"), flstate::multiband (s.params) };
+        case EffectKind::stereoEnhancer: return std::pair { std::string ("Fruity Stereo Enhancer"), flstate::stereoEnhancer (s.params) };
+        case EffectKind::fruitySoftClipper: return std::pair { std::string ("Fruity Soft Clipper"), flstate::softClipper (s.params) };
+        case EffectKind::fruityLimiter: return std::pair { std::string ("Fruity Limiter"), flstate::limiter (s.params, fruityLimiterDefaultState()) };
         default: return std::nullopt;
     }
 }
@@ -710,17 +708,22 @@ std::vector<std::uint8_t> writeWrapper (const ForeignPlugin& p, bool instrument,
         case ForeignPlugin::Format::vst2: type = instrument ? 4 : 0; break;
         case ForeignPlugin::Format::vst3: type = instrument ? 8 : 7; break;
         case ForeignPlugin::Format::clap: type = instrument ? 12 : 11; break;
+        case ForeignPlugin::Format::other:
+            if (p.hasClassId)
+                type = instrument ? 10 : 9;
+            break;
         default: break;
     }
     r.record (0x32, le32s ({ type, 0, 0, 0 }));
     if (p.format == ForeignPlugin::Format::vst2)
         r.record (0x33, le32s ({ p.vst2Id }));
-    if (p.format == ForeignPlugin::Format::vst3 || (p.format == ForeignPlugin::Format::vst2 && p.hasClassId))
+    if (p.format == ForeignPlugin::Format::vst3 || ((p.format == ForeignPlugin::Format::vst2 || p.format == ForeignPlugin::Format::other) && p.hasClassId))
         r.record (0x34, std::vector<std::uint8_t> (p.classId.begin(), p.classId.end()));
     if (p.format == ForeignPlugin::Format::clap)
         r.record (0x3A, p.clapId);
     r.record (0x36, p.name);
-    r.record (0x37, p.path);
+    if (! p.path.empty())
+        r.record (0x37, p.path);
     if (! p.state.empty())
         r.record (0x35, p.state);
     return r.b;
@@ -1057,7 +1060,7 @@ struct Converter
             {
                 c.pluginName = "Fruity Wrapper";
                 c.pluginState = writeWrapper (*record, true, def.plugin.foreign.format == ForeignPlugin::Format::none ? &def.plugin : nullptr);
-                report.exact.push_back (channelLabel (def, index) + ": " + record->name + " (mixx Wrapper)");
+                report.exact.push_back (channelLabel (def, index) + ": " + record->name + " (Fruity Wrapper)");
             }
             else
                 report.dropped.push_back (channelLabel (def, index) + ": plugin '" + def.plugin.name + "' (not found)");
@@ -1686,21 +1689,20 @@ struct Converter
                         }
                         slot.state = writeWrapper (*record, false, ref.foreign.format == ForeignPlugin::Format::none ? &ref : nullptr);
                         slot.wrapperFlags = withFlDetached (slot.wrapperFlags, fx.plugin.detached); // (issue #116)
-                        what = record->name + " (mixx Wrapper)";
+                        what = record->name + " (Fruity Wrapper)";
                     }
-                }
-                else if (const auto native = nativeLookState (fx))
-                {
-                    // a Master look's slot (round 189k): mixx's own plugin with the slot's settings
-                    slot.plugin = native->first;
-                    slot.state = native->second;
-                    what = native->first;
                 }
                 else if (originMatches (fx))
                 {
                     slot.plugin = fx.flOrigin.plugin;
                     slot.state = fx.flOrigin.state;
                     what = fx.flOrigin.plugin;
+                }
+                else if (const auto native = nativeLookState (fx))
+                {
+                    slot.plugin = native->first;
+                    slot.state = native->second;
+                    what = native->first;
                 }
                 else if (const auto sub = substituteFor (fx); sub && (options.lynxOnly == LynxOnly::substitute || t == 0))
                 {
@@ -1799,9 +1801,9 @@ struct Converter
                 if (slot == m.slots.end() || slot->plugin != fx.flOrigin.plugin)
                     continue;
                 auto& d = slot->state;
-                if (slot->plugin == "mixx Limiter" && rd (d, 0) >= 6)
+                if (slot->plugin == "Fruity Limiter" && rd (d, 0) >= 6)
                     fix (d, 0xA4, t, fx.sidechain);
-                else if (slot->plugin == "mixx Compressor" && rd (d, 0) == 3)
+                else if (slot->plugin == "Fruity Compressor" && rd (d, 0) == 3)
                     fix (d, 0x20, t, fx.sidechain);
                 else if (slot->plugin == "LuxeVerb")
                     fix (d, 4, t, fx.sidechain);

@@ -210,7 +210,7 @@ std::unique_ptr<Effect> makeEffect (EffectKind kind)
 
 std::optional<EffectSlot> fromFl (const std::string& pluginName, const std::vector<std::uint8_t>& d)
 {
-    if (pluginName == "mixx X-Y Controller")
+    if (pluginName == "Fruity X-Y Controller")
     {
         if (d.size() < 44)
             return std::nullopt;
@@ -231,7 +231,7 @@ std::optional<EffectSlot> fromFl (const std::string& pluginName, const std::vect
         slot.state = d; // mixx's own bytes (grid name, joystick settings) kept
         return slot;
     }
-    if (pluginName == "mixx X-Y-Z Controller")
+    if (pluginName == "Fruity X-Y-Z Controller")
     {
         // version 3: 11 × i32 (0…2 levels 0…65536, 3…5 per-axis speed, 6…8 per-axis acceleration (1024 = 1), 9 the
         // smoothing time, 10 joystick), flags, combo, then per axis: joystick, flags and two 80-byte curves (input,

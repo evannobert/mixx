@@ -1217,10 +1217,10 @@ private:
             juce::StringArray outs;
             if (device != nullptr)
             {
-                const auto names = device->getOutputChannelNames();
+                const auto names = engine.getOutputChannelNames();
                 const auto active = device->getActiveOutputChannels();
-                for (int c = 0; c < names.size(); ++c)
-                    outs.add (names[c] + (active[c] ? juce::String() : " (" + tr ("off") + ")"));
+                for (int c = 0; c < (int) names.size(); ++c)
+                    outs.add (juce::String::fromUTF8 (names[(std::size_t) c].c_str()) + (active[c] ? juce::String() : " (" + tr ("off") + ")"));
             }
             styleNote (outputChannels, outs.isEmpty() ? juce::String()
                                                       : tr ("Output channels ({0}): {1}", { juce::String (outs.size()), outs.joinIntoString (", ") }));
@@ -1401,11 +1401,12 @@ private:
         pingInBox.clear (juce::dontSendNotification);
         if (auto* device = devices.getCurrentAudioDevice())
         {
-            const auto outs = device->getOutputChannelNames();
-            for (int c = 0; c + 1 < outs.size(); c += 2)
-                pingOutBox.addItem (outs[c] + " - " + outs[c + 1], c + 1);
+            const auto outs = engine.getOutputChannelNames();
+            for (int c = 0; c + 1 < (int) outs.size(); c += 2)
+                pingOutBox.addItem (juce::String::fromUTF8 (outs[(std::size_t) c].c_str()) + " - "
+                                        + juce::String::fromUTF8 (outs[(std::size_t) c + 1].c_str()), c + 1);
             if (outs.size() == 1)
-                pingOutBox.addItem (outs[0], 1);
+                pingOutBox.addItem (juce::String::fromUTF8 (outs[0].c_str()), 1);
             pingOutBox.setSelectedId (s.pingOutput + 1, juce::dontSendNotification);
             const auto ins = engine.getInputChannelNames();
             for (int c = 0; c < (int) ins.size(); ++c)

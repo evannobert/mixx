@@ -35,13 +35,13 @@ juce::Array<juce::File> flStudioCandidates()
     juce::Array<juce::File> dirs;
    #if JUCE_WINDOWS
     const auto imageLine = juce::File::getSpecialLocation (juce::File::globalApplicationsDirectory).getChildFile ("Image-Line");
-    dirs.addArray (imageLine.findChildFiles (juce::File::findDirectories, false, "mixx*"));
+    dirs.addArray (imageLine.findChildFiles (juce::File::findDirectories, false, "FL Studio*"));
    #elif JUCE_MAC
-    for (const auto& app : juce::File ("/Applications").findChildFiles (juce::File::findDirectories, false, "mixx*.app"))
+    for (const auto& app : juce::File ("/Applications").findChildFiles (juce::File::findDirectories, false, "FL Studio*.app"))
         dirs.add (app.getChildFile ("Contents/Resources/FL"));
    #elif JUCE_LINUX || JUCE_BSD
     for (const auto* programs : { "Program Files/Image-Line", "Program Files (x86)/Image-Line" })
-        dirs.addArray (wineDriveC().getChildFile (programs).findChildFiles (juce::File::findDirectories, false, "mixx*"));
+        dirs.addArray (wineDriveC().getChildFile (programs).findChildFiles (juce::File::findDirectories, false, "FL Studio*"));
    #endif
     return dirs;
 }
@@ -83,16 +83,16 @@ FlStudioInstall findFlStudio()
     // user data: "Shared data" (e.g. ...\Documents\Image-Line\, possibly under OneDrive) + "mixx"
     fl.sharedData = existingFolder (registryValue ("Software\\Image-Line\\Shared\\Paths\\Shared data"));
     if (! fl.userData.isDirectory())
-        if (const auto user = fl.sharedData.getChildFile ("mixx"); fl.sharedData.isDirectory() && user.isDirectory())
+        if (const auto user = fl.sharedData.getChildFile ("FL Studio"); fl.sharedData.isDirectory() && user.isDirectory())
             fl.userData = user;
     if (! fl.userData.isDirectory())
-        if (const auto user = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Image-Line/mixx"); user.isDirectory())
+        if (const auto user = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Image-Line/FL Studio"); user.isDirectory())
             fl.userData = user;
    #if JUCE_LINUX || JUCE_BSD
     // mixx under Wine keeps its user data in the prefix's Documents
     if (! fl.userData.isDirectory())
         for (const auto& users : { wineDriveC().getChildFile ("users/" + juce::SystemStats::getLogonName()), wineDriveC().getChildFile ("users/steamuser") })
-            if (const auto user = users.getChildFile ("Documents/Image-Line/mixx"); user.isDirectory())
+            if (const auto user = users.getChildFile ("Documents/Image-Line/FL Studio"); user.isDirectory())
             {
                 fl.userData = user;
                 break;
@@ -100,15 +100,15 @@ FlStudioInstall findFlStudio()
    #endif
 
     // Shared data without mixx's key (a Wine prefix, a test folder): the folder that holds the user data folder
-    if (! fl.sharedData.isDirectory() && fl.userData.isDirectory() && fl.userData.getFileName().equalsIgnoreCase ("mixx"))
+    if (! fl.sharedData.isDirectory() && fl.userData.isDirectory() && fl.userData.getFileName().equalsIgnoreCase ("FL Studio"))
         fl.sharedData = fl.userData.getParentDirectory();
     if (! fl.sharedData.isDirectory())
         if (const auto shared = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Image-Line"); shared.isDirectory())
             fl.sharedData = shared;
 
     // plugin folders FL was told about
-    for (const auto* key : { "Software\\Image-Line\\Shared\\Paths\\VST plugins", "Software\\Image-Line\\Shared\\Plugins\\mixx\\VstDir64",
-                             "Software\\Image-Line\\Shared\\Plugins\\mixx\\VstDir" })
+    for (const auto* key : { "Software\\Image-Line\\Shared\\Paths\\VST plugins", "Software\\Image-Line\\Shared\\Plugins\\Fruity\\VstDir64",
+                             "Software\\Image-Line\\Shared\\Plugins\\Fruity\\VstDir" })
         for (const auto& part : juce::StringArray::fromTokens (registryValue (key), ";", "\""))
             if (const auto folder = existingFolder (part.trim()); folder.exists())
                 fl.vstFolders.addIfNotAlreadyThere (folder.getFullPathName(), true);

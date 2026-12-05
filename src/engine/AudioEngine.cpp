@@ -2917,7 +2917,7 @@ std::vector<std::string> AudioEngine::getInputChannelNames() const
             if ((int) names.size() < LiveInput::maxChannels)
                 names.push_back (n.toStdString());
 
-    return names;
+    return numberedChannelNames (names, "In");
 }
 
 bool AudioEngine::hasAudioInput() const
@@ -7674,7 +7674,7 @@ std::vector<std::string> AudioEngine::getOutputChannelNames() const
             if ((int) names.size() < HardwareOutput::maxChannels)
                 names.push_back (n.toStdString());
 
-    return names;
+    return numberedOutputNames (names);
 }
 
 bool AudioEngine::isOutputChannelOpen (int channel) const

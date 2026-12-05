@@ -50,10 +50,11 @@ flpexport::Options optionsFor (PluginHost* host, flpexport::LynxOnly mode, const
         if (cache->count (key) == 0)
             (*cache)[key] = host->flWrapperRecord (ref, instrument);
     };
-    for (const auto& c : song.channels)
+    const auto thawed = freeze::thawed (song);
+    for (const auto& c : thawed.channels)
         if (c.instrument == InstrumentKind::plugin)
             look (c.plugin, true);
-    for (const auto& t : song.mixer)
+    for (const auto& t : thawed.mixer)
         for (const auto& fx : t.effects)
             if (fx.kind == EffectKind::plugin)
                 look (fx.plugin, false);

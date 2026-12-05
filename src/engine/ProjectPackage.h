@@ -12,6 +12,11 @@
 
 #include "core/Song.h"
 
+namespace mixx
+{
+class PluginHost;
+}
+
 namespace mixx::ProjectPackage
 {
 struct Result
@@ -21,7 +26,8 @@ struct Result
 };
 
 // Writes `zip` (replaced only once complete) with "<projectName>.lynx" and its samples.
-bool exportZip (const Song& song, const juce::String& projectName, const juce::File& zip, Result& result, juce::String& error);
+bool exportZip (const Song& song, const juce::String& projectName, const juce::File& zip, Result& result, juce::String& error,
+                PluginHost* pluginHost = nullptr);
 
 // Copies the project's samples into `folder` (names made unique, existing files are never overwritten); `relink`
 // receives original path -> copy (for applyRelocations). mixx's "collect project data files".

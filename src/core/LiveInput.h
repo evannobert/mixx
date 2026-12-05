@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <string>
 #include <utility>
 #include <vector>
@@ -23,18 +24,49 @@ struct InputSource
     std::string name; // "In 1 - In 2" style, from the device's channel names
 };
 
+// Disambiguates duplicate or blank device channel names with a 1-based index (e.g. ["INPUT", "INPUT"] ->
+// ["INPUT 1", "INPUT 2"]), leaving already-unique device names untouched.
+inline std::vector<std::string> numberedChannelNames (const std::vector<std::string>& channelNames, const char* fallbackPrefix = "In")
+{
+    std::vector<std::string> base;
+    std::vector<std::string> lowerKeys;
+    base.reserve (channelNames.size());
+    lowerKeys.reserve (channelNames.size());
+    for (std::size_t i = 0; i < channelNames.size(); ++i)
+    {
+        const auto& raw = channelNames[i];
+        std::size_t b = 0, e = raw.size();
+        while (b < e && std::isspace ((unsigned char) raw[b]))
+            ++b;
+        while (e > b && std::isspace ((unsigned char) raw[e - 1]))
+            --e;
+        auto name = b < e ? raw.substr (b, e - b) : std::string (fallbackPrefix) + " " + std::to_string (i + 1);
+        std::string key;
+        key.reserve (name.size());
+        for (const char ch : name)
+            key += (char) std::tolower ((unsigned char) ch);
+        base.push_back (std::move (name));
+        lowerKeys.push_back (std::move (key));
+    }
+    for (std::size_t i = 0; i < base.size(); ++i)
+        if (std::count (lowerKeys.begin(), lowerKeys.end(), lowerKeys[i]) > 1)
+            base[i] += " " + std::to_string (i + 1);
+    return base;
+}
+
 // The choices for a device whose input channels are called `channelNames` (in device order): the stereo pairs
 // (1-2, 3-4, ...) first, then every channel alone, as FL lists them. A single-channel device gives one mono entry.
 inline std::vector<InputSource> inputSources (const std::vector<std::string>& channelNames)
 {
+    const auto names = numberedChannelNames (channelNames, "In");
     std::vector<InputSource> out;
-    const auto count = (int) channelNames.size();
+    const auto count = (int) names.size();
 
     for (int c = 0; c + 1 < count; c += 2)
-        out.push_back ({ c, true, channelNames[(std::size_t) c] + " - " + channelNames[(std::size_t) c + 1] });
+        out.push_back ({ c, true, names[(std::size_t) c] + " - " + names[(std::size_t) c + 1] });
 
     for (int c = 0; c < count; ++c)
-        out.push_back ({ c, false, channelNames[(std::size_t) c] });
+        out.push_back ({ c, false, names[(std::size_t) c] });
 
     return out;
 }
@@ -46,8 +78,9 @@ inline std::string inputSourceName (int channel, bool stereo, const std::vector<
     if (channel < 0)
         return {};
 
+    const auto names = numberedChannelNames (channelNames, "In");
     auto nameOf = [&] (int c) {
-        return c < (int) channelNames.size() ? channelNames[(std::size_t) c] : "In " + std::to_string (c + 1);
+        return c < (int) names.size() ? names[(std::size_t) c] : "In " + std::to_string (c + 1);
     };
 
     return stereo ? nameOf (channel) + " - " + nameOf (channel + 1) : nameOf (channel);

@@ -33,6 +33,9 @@
  #include <psapi.h>
 #else
  #include <sys/resource.h>
+ #if ! JUCE_MAC
+  #include <dlfcn.h>
+ #endif
 #endif
 #if JUCE_MAC
  #include <CoreFoundation/CoreFoundation.h>
@@ -4536,38 +4539,161 @@ std::vector<std::uint8_t> juceStateBytes (const std::string& base64)
 }
 
 #if JUCE_WINDOWS
+ #define MIXX_VST3_CALL __stdcall
+#else
+ #define MIXX_VST3_CALL
+#endif
+
 // IPluginFactory's leading calls by their vtable place (FUnknown's three, getFactoryInfo, countClasses, getClassInfo)
 struct FactoryClasses
 {
-    virtual long __stdcall queryInterface (const char*, void**) = 0;
-    virtual unsigned long __stdcall addRef() = 0;
-    virtual unsigned long __stdcall release() = 0;
-    virtual long __stdcall getFactoryInfo (void*) = 0;
-    virtual int __stdcall countClasses() = 0;
-    virtual long __stdcall getClassInfo (int index, void* info) = 0;
+    virtual std::int32_t MIXX_VST3_CALL queryInterface (const char*, void**) = 0;
+    virtual std::uint32_t MIXX_VST3_CALL addRef() = 0;
+    virtual std::uint32_t MIXX_VST3_CALL release() = 0;
+    virtual std::int32_t MIXX_VST3_CALL getFactoryInfo (void*) = 0;
+    virtual std::int32_t MIXX_VST3_CALL countClasses() = 0;
+    virtual std::int32_t MIXX_VST3_CALL getClassInfo (std::int32_t index, void* info) = 0;
 };
 struct ClassInfo // PClassInfo
 {
     char cid[16];
-    int cardinality;
+    std::int32_t cardinality;
     char category[32];
     char name[64];
 };
-#endif
+#undef MIXX_VST3_CALL
 
-// The VST3 class TUID of a scanned VST3 (JUCE keeps only its hash): mixx's plugin database for the same file, else the
-// module's own class list (the class whose TUID hashes to the description's deprecatedUid)
+std::array<std::uint8_t, 16> comOrderTuid (const std::array<std::uint8_t, 16>& g) noexcept
+{
+    auto c = g;
+    std::swap (c[0], c[3]);
+    std::swap (c[1], c[2]);
+    std::swap (c[4], c[5]);
+    std::swap (c[6], c[7]);
+    return c;
+}
+
+bool parseHexTuid32 (const juce::String& hex, std::array<std::uint8_t, 16>& out) noexcept
+{
+    const auto trimmed = hex.trim();
+    if (trimmed.length() != 32)
+        return false;
+    auto nib = [] (juce::juce_wchar c) -> int {
+        if (c >= '0' && c <= '9') return (int) (c - '0');
+        if (c >= 'a' && c <= 'f') return (int) (c - 'a' + 10);
+        if (c >= 'A' && c <= 'F') return (int) (c - 'A' + 10);
+        return -1;
+    };
+    for (int i = 0; i < 16; ++i)
+    {
+        const int hi = nib (trimmed[2 * i]);
+        const int lo = nib (trimmed[2 * i + 1]);
+        if (hi < 0 || lo < 0)
+            return false;
+        out[(std::size_t) i] = (std::uint8_t) ((hi << 4) | lo);
+    }
+    return std::any_of (out.begin(), out.end(), [] (auto b) { return b != 0; });
+}
+
+// Convert a candidate TUID (COM order on Windows / FL .fst, big-endian on macOS / Linux / moduleinfo.json)
+// into FL Studio's canonical COM-order TUID if it matches `d`.
+std::optional<std::array<std::uint8_t, 16>> matchVst3ComTuid (const std::array<std::uint8_t, 16>& id, const juce::PluginDescription& d) noexcept
+{
+    const auto swapped = comOrderTuid (id);
+    if (d.uniqueId != 0)
+    {
+        if (vst3NormalisedHash (id) == d.uniqueId)
+            return id;
+        if (vst3NormalisedHash (swapped) == d.uniqueId)
+            return swapped;
+    }
+    if (d.deprecatedUid != 0)
+    {
+        if (vst3Hash (id) == d.deprecatedUid)
+           #if JUCE_WINDOWS
+            return id;
+           #else
+            return swapped;
+           #endif
+        if (vst3Hash (swapped) == d.deprecatedUid)
+           #if JUCE_WINDOWS
+            return swapped;
+           #else
+            return id;
+           #endif
+    }
+    return std::nullopt;
+}
+
+std::optional<std::array<std::uint8_t, 16>> vst3ClassIdFromModuleInfo (const juce::File& bundle, const juce::PluginDescription& d)
+{
+    const auto jsonFile = bundle.getChildFile ("Contents/Resources/moduleinfo.json");
+    if (! jsonFile.existsAsFile())
+        return std::nullopt;
+    const auto text = jsonFile.loadFileAsString();
+    // Scan every `"CID"` string value (tolerant of trailing commas common in vendor moduleinfo.json files)
+    for (int pos = 0; (pos = text.indexOf (pos, "\"CID\"")) >= 0;)
+    {
+        pos += 5;
+        const int colon = text.indexOfChar (pos, ':');
+        if (colon < 0)
+            break;
+        const int q1 = text.indexOfChar (colon + 1, '"');
+        if (q1 < 0)
+            break;
+        const int q2 = text.indexOfChar (q1 + 1, '"');
+        if (q2 < 0)
+            break;
+        pos = q2 + 1;
+        std::array<std::uint8_t, 16> raw {};
+        if (parseHexTuid32 (text.substring (q1 + 1, q2), raw))
+            if (const auto com = matchVst3ComTuid (raw, d))
+                return com;
+    }
+    return std::nullopt;
+}
+
+// The VST3 class TUID of a scanned VST3 (JUCE keeps only its hash): mixx's plugin database for the same file,
+// moduleinfo.json if present, else the module's own class list (returned in FL Studio's COM byte order).
 std::optional<std::array<std::uint8_t, 16>> vst3ClassIdOf (const juce::PluginDescription& d, const FlPluginDb& db)
 {
-    auto matches = [&d] (const std::array<std::uint8_t, 16>& id) { return vst3Hash (id) == d.deprecatedUid || vst3NormalisedHash (id) == d.uniqueId; };
     ForeignPlugin probe;
     probe.format = ForeignPlugin::Format::vst3;
     probe.name = d.name.toStdString();
     probe.path = d.fileOrIdentifier.toStdString();
-    if (const auto* entry = db.match (probe, d.isInstrument); entry != nullptr && entry->hasClassId && matches (entry->classId))
-        return entry->classId;
+    if (const auto* entry = db.match (probe, d.isInstrument); entry != nullptr && entry->hasClassId)
+    {
+        if (vst3NormalisedHash (entry->classId) == d.uniqueId || vst3Hash (entry->classId) == d.deprecatedUid)
+            return entry->classId;
+        if (const auto com = matchVst3ComTuid (entry->classId, d))
+            return com;
+    }
+
+    const juce::File bundle (d.fileOrIdentifier);
+    if (const auto fromJson = vst3ClassIdFromModuleInfo (bundle, d))
+        return fromJson;
+
+    auto queryFactory = [&d] (FactoryClasses* factory) -> std::optional<std::array<std::uint8_t, 16>> {
+        if (factory == nullptr)
+            return std::nullopt;
+        std::optional<std::array<std::uint8_t, 16>> found;
+        for (std::int32_t i = 0, n = factory->countClasses(); i < n && ! found; ++i)
+        {
+            ClassInfo info {};
+            if (factory->getClassInfo (i, &info) != 0)
+                continue;
+            if (std::strncmp (info.category, "Audio Module Class", 32) != 0)
+                continue;
+            std::array<std::uint8_t, 16> raw {};
+            std::memcpy (raw.data(), info.cid, 16);
+            found = matchVst3ComTuid (raw, d);
+        }
+        factory->release();
+        return found;
+    };
+
    #if JUCE_WINDOWS
-    juce::File file (d.fileOrIdentifier);
+    auto file = bundle;
     if (file.isDirectory())
         file = file.getChildFile ("Contents").getChildFile ("x86_64-win").getChildFile (file.getFileName());
     const auto module = LoadLibraryW (file.getFullPathName().toWideCharPointer());
@@ -4578,24 +4704,82 @@ std::optional<std::array<std::uint8_t, 16>> vst3ClassIdOf (const juce::PluginDes
     const auto started = init == nullptr || init();
     if (started)
         if (auto* get = (FactoryClasses* (*)()) (void*) GetProcAddress (module, "GetPluginFactory"))
-            if (auto* factory = get())
-            {
-                for (int i = 0, n = factory->countClasses(); i < n && ! found; ++i)
-                {
-                    ClassInfo info {};
-                    if (factory->getClassInfo (i, &info) != 0)
-                        continue;
-                    std::array<std::uint8_t, 16> id {};
-                    std::memcpy (id.data(), info.cid, 16);
-                    if (std::strncmp (info.category, "Audio Module Class", 32) == 0 && matches (id))
-                        found = id;
-                }
-                factory->release();
-            }
+            found = queryFactory (get());
     if (started && init != nullptr)
         if (auto* exit = (bool (*)()) (void*) GetProcAddress (module, "ExitDll"))
             exit();
     FreeLibrary (module); // (the module stays loaded while JUCE's own instance holds it)
+    return found;
+   #elif JUCE_MAC
+    const auto utf8 = bundle.getFullPathName().toRawUTF8();
+    CFURLRef url = CFURLCreateFromFileSystemRepresentation (nullptr, (const UInt8*) utf8, (CFIndex) std::strlen (utf8), bundle.isDirectory());
+    if (url == nullptr)
+        return std::nullopt;
+    CFBundleRef cfBundle = CFBundleCreate (kCFAllocatorDefault, url);
+    CFRelease (url);
+    if (cfBundle == nullptr)
+        return std::nullopt;
+
+    std::optional<std::array<std::uint8_t, 16>> found;
+    const bool alreadyLoaded = CFBundleIsExecutableLoaded (cfBundle);
+    bool calledEntry = false;
+    bool ok = alreadyLoaded || CFBundleLoadExecutable (cfBundle);
+    if (ok && ! alreadyLoaded)
+        if (auto* entry = (bool (*) (CFBundleRef)) CFBundleGetFunctionPointerForName (cfBundle, CFSTR ("bundleEntry")))
+        {
+            ok = entry (cfBundle);
+            calledEntry = ok;
+        }
+    if (ok)
+        if (auto* get = (FactoryClasses* (*)()) CFBundleGetFunctionPointerForName (cfBundle, CFSTR ("GetPluginFactory")))
+            found = queryFactory (get());
+    if (! alreadyLoaded && calledEntry)
+        if (auto* exit = (bool (*)()) CFBundleGetFunctionPointerForName (cfBundle, CFSTR ("bundleExit")))
+            exit();
+    CFRelease (cfBundle);
+    return found;
+   #elif JUCE_LINUX
+    auto file = bundle;
+    if (file.isDirectory())
+    {
+        const auto stem = file.getFileNameWithoutExtension() + ".so";
+       #if defined(__aarch64__)
+        const auto archDir = file.getChildFile ("Contents/aarch64-linux").getChildFile (stem);
+       #else
+        const auto archDir = file.getChildFile ("Contents/x86_64-linux").getChildFile (stem);
+       #endif
+        if (archDir.existsAsFile())
+            file = archDir;
+    }
+    const auto pathUtf8 = file.getFullPathName().toRawUTF8();
+    void* handle = dlopen (pathUtf8, RTLD_NOLOAD | RTLD_LAZY);
+    const bool alreadyLoaded = handle != nullptr;
+    if (! alreadyLoaded)
+        handle = dlopen (pathUtf8, RTLD_LAZY | RTLD_LOCAL);
+    if (handle == nullptr)
+        return std::nullopt;
+
+    std::optional<std::array<std::uint8_t, 16>> found;
+    using EntryFn = bool (*) (void*);
+    using ExitFn = bool (*) ();
+    auto* entry = (EntryFn) dlsym (handle, "ModuleEntry");
+    bool calledEntry = false;
+    bool ok = true;
+    if (! alreadyLoaded && entry != nullptr)
+    {
+        ok = entry (handle);
+        calledEntry = ok;
+    }
+    if (ok)
+        if (auto* get = (FactoryClasses* (*)()) dlsym (handle, "GetPluginFactory"))
+            found = queryFactory (get());
+    if (! alreadyLoaded)
+    {
+        if (calledEntry)
+            if (auto* exitFn = (ExitFn) dlsym (handle, "ModuleExit"))
+                exitFn();
+        dlclose (handle);
+    }
     return found;
    #else
     return std::nullopt;
@@ -4661,6 +4845,34 @@ std::optional<ForeignPlugin> PluginHost::flWrapperRecord (const PluginRef& ref, 
         if (! state.empty())
         {
             p.state = { 0, 0, 0, 0 };
+            p.state.insert (p.state.end(), state.begin(), state.end());
+        }
+    }
+    else if (d->pluginFormatName == "AudioUnit")
+    {
+        // "AudioUnit:Synths/aumu,uBCM,UHfX" -> 16-byte AU component ID in FL Wrapper's little-endian layout (PluginHost.cpp:3117)
+        const auto slash = d->fileOrIdentifier.lastIndexOfChar ('/');
+        const auto codes = slash >= 0 ? d->fileOrIdentifier.substring (slash + 1) : d->fileOrIdentifier;
+        const auto parts = juce::StringArray::fromTokens (codes, ",", "");
+        if (parts.size() < 3 || parts[0].length() < 4 || parts[1].length() < 4 || parts[2].length() < 4)
+            return std::nullopt;
+        p.format = ForeignPlugin::Format::other;
+        p.hasClassId = true;
+        p.path.clear(); // FL Studio leaves 0x37 empty for AudioUnits
+        auto putRev4 = [&] (int at, const juce::String& cc) {
+            for (int k = 0; k < 4; ++k)
+                p.classId[(std::size_t) (at + k)] = (std::uint8_t) cc[3 - k];
+        };
+        putRev4 (0, parts[2]); // manufacturer
+        putRev4 (4, parts[0]); // type
+        putRev4 (8, parts[1]); // subtype
+        // FL Wrapper 0x35 AU state: u32 0 + u64 plistSize + ClassInfo plist bytes
+        if (! state.empty())
+        {
+            p.state.assign (12, 0);
+            const auto sz = (std::uint64_t) state.size();
+            for (int k = 0; k < 8; ++k)
+                p.state[4 + (std::size_t) k] = (std::uint8_t) ((sz >> (8 * k)) & 0xFFu);
             p.state.insert (p.state.end(), state.begin(), state.end());
         }
     }
