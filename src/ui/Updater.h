@@ -1,0 +1,91 @@
+#pragma once
+
+// In-app update check + Update button (round 166b), the app side of core/UpdateCheck.h:
+// - a background check at start-up (Settings › General › "Check for updates automatically", on by default; never
+//   blocks the start, short timeouts, silent when offline) and Help › "Check for updates..." (says when mixx is
+//   up to date). One version query to the GitHub API, nothing about the user (PRIVACY.md). The list is cached for a
+//   few hours. The Microsoft Store build never checks (the Store updates it), and neither do MIXX_TEST_MODE runs,
+//   unless MIXX_UPDATE_URL points them at a test fixture; command-line modes (--selftest, --scantest...) never start one;
+// - a slim bar under the toolbar: "mixx x.y.z is available · What's new · Update · ✕" (✕ skips that version);
+// - Update, by build: the Windows installer build downloads the new setup.exe, checks it against the release's
+//   SHA256SUMS.txt, asks to save the project (as on quit), closes, installs it silently over itself (a copy of
+//   mixx.exe runs `--apply-update` and waits for this process to end) and starts again; the portable zip and macOS
+//   download the new zip / dmg to Downloads (checked) and show it; the AppImage updates in place with
+//   appimageupdatetool (zsync) when it is installed, else downloads the new AppImage beside the old one; the tar.gz
+//   opens the release page.
+// Test hooks: MIXX_UPDATE_URL (the release list; also enables the check under MIXX_TEST_MODE),
+// MIXX_UPDATE_FLAVOUR (installer, portable, macos, appimage, tarball, store), MIXX_UPDATE_VERSION (the running version).
+
+#include <functional>
+
+#include <juce_gui_basics/juce_gui_basics.h>
+
+#include "core/UpdateCheck.h"
+
+namespace mixx::updater
+{
+update::Flavour flavour();
+bool offered(); // this build looks for updates at all (false: the Store build) — the Settings toggle shows
+
+bool automatic();
+void setAutomatic (bool on);
+
+// What the main window lends the updater: "save the project, then go on" (the quit prompt) and the project to reopen.
+struct Host
+{
+    std::function<void (std::function<void()> then)> confirmDiscard;
+    std::function<juce::File()> currentProject;
+};
+void setHost (Host host);
+
+void startAutomaticCheck(); // start-up (normal UI runs only)
+void checkNow();            // Help › Check for updates...
+
+// Round 190gh (B2, complaint #2 "regressions after an update; users downgrade by hand"): going back to the version
+// before. The updater records the version an update replaced (core/UpdateCheck.h Settings::previous);
+// Help › "Go back to <version>..." and Settings › General › Updates install that release the way an update installs
+// a new one (the same flavour's file from GitHub, checked against its SHA256SUMS.txt, the project saved and
+// reopened), and skip the version left so the bar does not offer it again at once. The Store build never does.
+// The version it would install as far as known without the network (the recorded one, else from the cached release
+// list); empty when none is known yet.
+juce::String previousVersion();
+// Asks first, then fetches the release list, downloads, checks and installs the older version. MIXX_UPDATE_URL /
+// MIXX_UPDATE_VERSION / MIXX_UPDATE_FLAVOUR apply as for an update (test fixtures).
+void goBack();
+void shutdown();            // stops a check or download in flight (app shutdown)
+
+// After an update by the installer: the helper's result (a notice when it failed) and the temporary files go.
+void afterStart();
+
+// `mixx.exe --apply-update <setup.exe> <install folder> <pid> [project]` (Windows; a copy of mixx.exe in the temp
+// folder): waits for process <pid> to end, runs the installer silently into the folder, starts mixx again. True when
+// the arguments asked for it (the caller quits).
+bool runApplyHelper (const juce::StringArray& args);
+
+// The bar under the toolbar. Hidden while there is nothing to say; `onVisibilityChanged` lets the window lay out.
+class UpdateBar final : public juce::Component,
+                        private juce::ChangeListener
+{
+public:
+    UpdateBar();
+    ~UpdateBar() override;
+    std::function<void()> onVisibilityChanged;
+    static constexpr int height = 30;
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void showForSnapshot (int state); // --snapshot: 0 available, 1 downloading, 2 failed, 3 ready, 4 going back, 5 went back
+
+private:
+    void changeListenerCallback (juce::ChangeBroadcaster*) override;
+    void refresh();
+    juce::Label message;
+    juce::TextButton notesButton, updateButton, otherButton;
+    juce::DrawableButton closeButton { "skip", juce::DrawableButton::ImageFitted };
+    juce::String text;
+    float progress = -1.0f;
+};
+
+// The release notes window (also for --snapshot).
+void showReleaseNotes();
+std::unique_ptr<juce::Component> makeReleaseNotesForSnapshot();
+} // namespace mixx::updater

@@ -1,0 +1,125 @@
+name: Release mixx (macOS & Windows)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.2.0)'
+        required: true
+        type: string
+
+env:
+  RELEASES_REPO: evannobert/mixx-releases
+
+jobs:
+  build-macos:
+    runs-on: macos-14
+    steps:
+      - name: Checkout mixx
+        uses: actions/checkout@v4
+
+      - name: Resolve tag
+        id: tag
+        shell: bash
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "value=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Ninja
+        run: brew install ninja
+
+      - name: Configure & Build macOS (arm64)
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMIXX_LTO=ON
+          cmake --build build --target mixx -j$(sysctl -n hw.ncpu)
+
+      - name: Package macOS DMG
+        run: |
+          TAG="${{ steps.tag.outputs.value }}"
+          mkdir -p dist staging
+          cp -R "build/mixx_artefacts/Release/mixx.app" staging/
+          ln -s /Applications staging/Applications
+          hdiutil create -volname "mixx" -srcfolder staging -ov -format UDZO "dist/mixx-${TAG}-macos.dmg"
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-release
+          path: dist/*.dmg
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout mixx
+        uses: actions/checkout@v4
+
+      - name: Resolve tag
+        id: tag
+        shell: pwsh
+        run: |
+          $tag = "${{ github.event.inputs.tag }}"
+          if (-not $tag) { $tag = "${{ github.ref_name }}" }
+          "value=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Configure & Build Windows (x64)
+        shell: pwsh
+        run: |
+          cmake -B build -G "Visual Studio 17 2022" -A x64 -DMIXX_LTO=ON
+          cmake --build build --config Release --target mixx --parallel
+
+      - name: Package Windows ZIP
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.tag.outputs.value }}"
+          New-Item -ItemType Directory -Force -Path dist, staging | Out-Null
+          Copy-Item -Recurse "build/mixx_artefacts/Release/*" staging/
+          Compress-Archive -Path "staging/*" -DestinationPath "dist/mixx-${tag}-windows-x64.zip" -Force
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: dist/*.zip
+
+  publish:
+    needs: [build-macos, build-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Resolve tag
+        id: tag
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "value=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: dist
+        run: sha256sum mixx-* > SHA256SUMS.txt
+
+      - name: Publish release
+        env:
+          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          DEFAULT_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.tag.outputs.value }}"
+          if [ -n "${RELEASES_TOKEN}" ]; then
+            GH_TOKEN="${RELEASES_TOKEN}" gh release create "${TAG}" dist/* \
+              --repo "${{ env.RELEASES_REPO }}" \
+              --title "mixx ${TAG}" \
+              --generate-notes
+          else
+            GH_TOKEN="${DEFAULT_TOKEN}" gh release create "${TAG}" dist/* \
+              --repo "${{ github.repository }}" \
+              --title "mixx ${TAG}" \
+              --generate-notes
+          fi

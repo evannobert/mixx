@@ -1,0 +1,12 @@
+build/
+build_*/
+cmake-build-*/
+dist/
+*.dmg
+*.user
+*.suo
+*.log
+.DS_Store
+.vscode/
+.idea/
+compile_commands.json

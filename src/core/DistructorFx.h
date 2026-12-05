@@ -1,0 +1,139 @@
+#pragma once
+
+// mixx's Distructor as an exact mixx mixer effect, rebuilt in docs/analise/REA_rodada71.md (clean-room: layouts,
+// formulas and behaviour described in our own words; no Image-Line code or data in this repository).
+//
+// Distructor is a chain of up to four "modules" (each one an instance of the plugin's Module_x64.dll: distortion,
+// filter, chorus or amp/cabinet), processed in the order they are stored, followed by an optional soft clipper.
+// Every module has 49 integer controls; the module type decides which of them are used.
+//
+// The effect slot (EffectKind::distructor) keeps mixx's own saved state (plugin record 0xD5) in EffectSlot::state, so
+// the engine always starts from exactly what FL saved; the slot parameters expose the common controls of each
+// module (input volume, mix, output volume) plus the final clipper so they can be edited and automated.
+
+#include <array>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace mixx
+{
+class Effect;
+}
+
+namespace mixx::distructor
+{
+constexpr int maxModules = 4;
+constexpr int moduleParams = 49;
+
+enum class ModuleType : int
+{
+    distortion = 0,
+    filter = 1,
+    chorus = 2,
+    ampCab = 3
+};
+
+// one module's saved state (Module_x64.dll's own state, version 1…4)
+struct ModuleState
+{
+    int version = 4;
+    int type = 0;          // ModuleType (0…3)
+    int algorithm = 0;     // distortion algorithm 0…17
+    int oversample = 0;    // 0…4: ×2^oversample around distortion / filter modules
+    bool removeDc = true;  // distortion: DC blocker after the module
+    bool bypass = false;
+    int filterType = 0;    // filter type 0…21
+    bool smoothFilter = true;
+    int impulse = 1;       // amp/cabinet impulse 0…58
+    std::array<int, moduleParams> p {};
+    int chorusMode = 0;    // chorus: 0 wide, 1 mono, 2 stereo
+    // amp/cabinet: the impulse's .wv file (from the user's installation; not part of mixx's state). Empty: read it
+    // from the folder given to setImpulseFolder
+    std::vector<std::uint8_t> impulseFile;
+};
+
+struct State
+{
+    int version = 5;
+    std::vector<ModuleState> modules;
+    bool clip = true; // the final soft clipper
+    std::array<int, maxModules> order { 0, 1, 2, 3 };
+};
+
+// --- the mixx effect slot -------------------------------------------------------------------------------------------
+// Slot parameters: per module m (0…3) [3m] input volume, [3m+1] mix, [3m+2] output volume (mixx's 0…10000 / 10000),
+// [12] the final soft clipper (on at ≥ 0.5)
+constexpr int effectParams = 13;
+// EffectSlot::state holds mixx's state plus the cabinet impulse files it uses (read from the user's installation at
+// import, so a saved mixx project keeps working without it)
+std::vector<std::uint8_t> packBlob (const std::vector<std::uint8_t>& flState, const std::map<int, std::vector<std::uint8_t>>& impulses);
+// the state of a blob (or of a bare FL state), with the impulse files attached to the amp/cabinet modules
+std::optional<State> parseBlob (const std::vector<std::uint8_t>& blob);
+// the impulse indices the state's amp/cabinet modules use, and an impulse's path relative to %FLStudioFactoryData%
+std::vector<int> impulsesUsed (const State& s);
+std::string impulsePath (int impulse);
+void toParams (const State& s, float* params) noexcept;
+std::string paramText (int param, float value01);
+
+// the defaults of a new module (Module_x64's own initial controls)
+ModuleState defaultModule (ModuleType type) noexcept;
+
+// mixx's saved state of the whole plugin; nullopt = not a Distructor state
+std::optional<State> parse (const std::vector<std::uint8_t>& state);
+// one module's own state block (231 bytes for version 4); nullopt = not a module state
+std::optional<ModuleState> parseModule (const std::uint8_t* data, std::size_t size, std::size_t* used = nullptr);
+// writes mixx's layout back (version 5 / module version 4)
+std::vector<std::uint8_t> serialize (const State& s);
+
+// a short description of a module for the UI ("Distortion: Fast dist")
+std::string moduleName (const ModuleState& m);
+
+// where the installation's cabinet impulses (".wv") live; empty = search the usual installation folders
+void setImpulseFolder (const std::string& folder);
+
+// One module (mixx's Module_x64 instance): prepare(), then process() in place. Stereo interleaving is not used:
+// left/right buffers.
+class Module
+{
+public:
+    Module();
+    ~Module();
+    Module (const Module&) = delete;
+    Module& operator= (const Module&) = delete;
+    // stateRate: the host rate the module saw when its state was loaded, if different (the processors keep the
+    // coefficients computed then; only the DC blocker and the chorus follow a later rate change). 0 = sampleRate.
+    void prepare (double sampleRate, int maxBlock, double stateRate = 0.0);
+    void set (const ModuleState& s); // a newly loaded state (as mixx's state load: smoothers start from rest)
+    void process (float* left, float* right, int n) noexcept;
+    void processInterleaved (float* lr, int n) noexcept; // L, R pairs
+    void setGains (int in, int mix, int out) noexcept;     // the module's controls 36…38 (mixx's raw values)
+    const ModuleState& state() const noexcept;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+};
+
+class Engine
+{
+public:
+    Engine();
+    ~Engine();
+    void prepare (double sampleRate, int maxBlock, double stateRate = 0.0);
+    void set (const State& s);
+    void process (float* left, float* right, int n) noexcept; // FL processes blocks of ≤ 512 frames
+    void reset();
+    // the slot parameters (see effectParams) on the running engine: module gains and the clipper
+    void setControls (const float* params) noexcept;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+};
+
+std::unique_ptr<Effect> make (const std::vector<std::uint8_t>& state);
+} // namespace mixx::distructor

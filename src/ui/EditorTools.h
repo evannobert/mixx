@@ -1,0 +1,315 @@
+#pragma once
+
+// Shared pieces of the Piano Roll and Playlist editors: the edit tools, the global grid (with the
+// per-editor "Follow global" choice and the default note length) and the Note inspector.
+
+#include <functional>
+#include <vector>
+
+#include <juce_gui_basics/juce_gui_basics.h>
+
+#include "core/EditorGestures.h"
+#include "core/ToolbarLayout.h"
+#include "engine/AudioEngine.h"
+#include "ui/Icons.h"
+#include "ui/ValueControl.h"
+
+namespace mixx
+{
+// --- shared title bar ---------------------------------------------------------------------
+// The Playlist and Piano Roll carry their toolbar in their window's title bar, as mixx's editors do
+// (docs/WORKFLOW_FL.md, "Layout"): the workspace frame lays the editor over its title row and keeps
+// `left` px for its menu button and title and `right` px for its window buttons; the editor lays out
+// its toolbar between them.
+class SharesTitleBar
+{
+public:
+    virtual ~SharesTitleBar() = default;
+    virtual void setTitleBarInsets (int left, int right) = 0;
+};
+
+// --- edit tools ------------------------------------------------------------------------
+// Rules shared by every tool: right-click deletes, Alt bypasses the grid, Ctrl selects
+// (Ctrl+drag draws a selection box). Right-press-and-hold on empty grid gives a temporary Knife.
+
+struct EditToolInfo
+{
+    EditTool tool;
+    Icon icon;
+    const char* name;        // English, translated with tr()
+    const char* description; // English, translated with tr()
+    char key;                // single-key shortcut (only while the typing piano is off)
+};
+
+const std::vector<EditToolInfo>& editTools();
+// The tool's key map name ("pencil", "drumPaint"...): the editors' actions are "pianoRoll.tool.<it>" / "playlist.tool.<it>".
+const char* editToolId (EditTool tool);
+
+// The mouse cursor of each editor gesture (core/EditorGestures.h): the system arrows for moving,
+// resizing and selecting, mixx's own tool icons (outlined, so they read on any background) for
+// drawing, painting, erasing, muting, slicing, zooming, listening and slipping. Built once.
+juce::MouseCursor editorCursor (gesture::Cursor cursor);
+
+// Hint bar text for what a left press would do (`playlist` words it for clips instead of notes),
+// followed by the gestures that apply on top of it. The editors' HintSource uses it.
+juce::String actionHint (gesture::Action action, bool playlist);
+const EditToolInfo& editToolInfo (EditTool tool);
+
+// Minimalist Logic Pro–style tool selector dropdown: shows the active tool's icon + name + chevron,
+// and opens a grouped menu of all tools with their keyboard shortcuts. Mouse wheel still cycles tools.
+class ToolStrip final : public juce::Component,
+                        public juce::SettableTooltipClient
+{
+public:
+    explicit ToolStrip (bool includeSlip);
+    static inline toolbarlayout::IconSize iconSize = toolbarlayout::IconSize::medium;
+
+    EditTool getTool() const noexcept { return tool; }
+    void setTool (EditTool newTool);
+    int getIdealWidth (int height) const;
+
+    std::function<void (EditTool)> onChange;
+    // The tooltips with the keys the key map gives the tools now (`keyOf` returns "" for a tool without one).
+    void refreshKeys (const std::function<juce::String (EditTool)>& keyOf);
+
+    void resized() override;
+    void paint (juce::Graphics& g) override;
+    void mouseEnter (const juce::MouseEvent&) override { hovered = true; repaint(); }
+    void mouseExit (const juce::MouseEvent&) override { hovered = false; repaint(); }
+    void mouseDown (const juce::MouseEvent&) override;
+    // the wheel over the strip steps through the tools
+    void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
+
+private:
+    void updateTip();
+    EditTool tool = EditTool::pencil;
+    std::vector<EditTool> tools;
+    std::vector<juce::String> toolKeys;
+    bool hovered = false;
+};
+
+// --- grid --------------------------------------------------------------------------------
+namespace grid
+{
+enum class Kind
+{
+    none,    // free (whole ticks)
+    screen,  // "Line": follows the lines the editor is drawing at its zoom (mixx's "Line")
+    nearest, // "Events": the nearest note / clip edge (and ghost notes); otherwise the lines
+    ticks,   // a fixed fraction of a step or beat
+    bar      // whole bars
+};
+
+struct Option
+{
+    Kind kind;
+    int ticks; // for Kind::ticks
+    const char* name;
+};
+
+const std::vector<Option>& options();
+constexpr int noneOption = 0;
+constexpr int screenOption = 1;
+
+// Editor combo: id 1 = "Follow global", id i + 2 = options()[i]. Global combo: id i + 1.
+constexpr int followId = 1;
+juce::String mainText(); // "Main: Line": the editors' entry that follows the toolbar snap, by its current name
+void fillEditorBox (juce::ComboBox& box);
+void fillGlobalBox (juce::ComboBox& box);
+
+// The option an editor combo stands for (resolving "Follow global").
+const Option& resolve (const juce::ComboBox& editorBox);
+
+// What an option does, in one sentence (the hint bar shows it for the chosen option).
+juce::String describe (const Option& option);
+} // namespace grid
+
+// A snap selector that explains its current choice in the hint bar: the component's hint text (ui::setHint
+// or the tooltip) followed by what the chosen option does. `editor`: the box has the "Main" (follow the
+// toolbar) entry. The wheel steps through the options.
+// A drop-down with a small icon before its text (round 170e, Busy Works review #5: the editors' snap, chord and scale
+// boxes were text only). `iconLit` (optional): the icon is drawn in the accent colour while it returns true.
+class IconComboBox : public juce::ComboBox
+{
+public:
+    explicit IconComboBox (Icon icon = Icon::none) : icon (icon) {}
+    void setIcon (Icon newIcon);
+    Icon getIcon() const noexcept { return icon; }
+    void setIconOnly (bool only) { iconOnly = only; resized(); repaint(); }
+    bool isIconOnly() const noexcept { return iconOnly; }
+    std::function<bool()> iconLit;
+
+    void paint (juce::Graphics& g) override;
+    void resized() override;
+    juce::Rectangle<float> iconArea() const;
+
+private:
+    Icon icon;
+    bool iconOnly = false;
+};
+
+class SnapBox : public IconComboBox,
+                public ui::HintSource
+{
+public:
+    explicit SnapBox (bool editor);
+    ~SnapBox() override;
+    ui::Hint hintAt (juce::Point<int>) override;
+    // the "Main" entry names the toolbar snap it follows ("Main: Line"); called when that snap changes
+    void refreshMainText();
+
+private:
+    struct Watch final : juce::ChangeListener
+    {
+        SnapBox* owner = nullptr;
+        void changeListenerCallback (juce::ChangeBroadcaster*) override { owner->refreshMainText(); }
+    };
+    bool editor;
+    Watch watch;
+};
+
+// State the editors share with the main window's toolbar. Listeners hear about every change.
+class EditorGlobals final : public juce::ChangeBroadcaster
+{
+public:
+    static EditorGlobals& get();
+
+    int getGridOption() const noexcept { return gridOption; }
+    void setGridOption (int option);
+    void toggleGrid(); // Backspace: between the last grid and "No snap"
+
+    // Length of new notes in ticks; 0 = the length of the last note clicked or resized.
+    std::int64_t getDefaultNoteLength() const noexcept { return defaultNoteLength; }
+    void setDefaultNoteLength (std::int64_t ticks);
+
+    // While the typing piano owns the letter keys, the editors' single-key shortcuts (tools, channel
+    // switching) are off. The main window's typing-piano toggle (P1 #14) sets this.
+    bool typingPiano = true;
+
+    // "Remember seek time" (the Stop button's right-click menu, as in mixx's toolbar): Stop goes back to the
+    // position last clicked on the Playlist or Piano roll ruler (`seekMark`, in ticks; -1 = none) or else to where
+    // playback started, instead of the start. On by default, as in FL (issue #169, REA round 190gy: mixx's setting
+    // "RemSeekTime" starts as 1). `seekMarkSongMode`: the mark is a Song position (else a pattern position);
+    // `seekMarkSerial` counts the clicks, so the transport sees a click made while it plays.
+    bool rememberSeek = true;
+    std::int64_t seekMark = -1;
+    bool seekMarkSongMode = true;
+    std::uint32_t seekMarkSerial = 0;
+    void markSeek (std::int64_t tick, bool songMode) noexcept
+    {
+        seekMark = tick;
+        seekMarkSongMode = songMode;
+        ++seekMarkSerial;
+    }
+
+    // The Playlist's STRETCH switch (mixx's ClipStretchBtn "Stretch audio when resizing audio clips", Shift+M) and Edit ›
+    // "Create variants when stretching audio clips" (mixx's global 0x15452e5, on by default; REA round 168f). The second
+    // is saved with the UI options.
+    bool stretchOnResize = false;
+    bool createVariants = true;
+    // mixx's Playlist menu › Edit options (round 189g; FLEngine ShortcutsModule actions, saved with the UI options):
+    // "Allow resizing from left" (EELeftResizingAction Ctrl+Alt+Home, the PLForm's +0xb4a; off = a clip's left edge moves
+    // it, FUN_00e8e840), "Nudge clips with mouse wheel" (EEShiftMouseWheelNudgeAction, Checked in mixx's form: Shift+wheel
+    // moves clips by the snap, FUN_00e82270), "Create new clips with manual fades" (EECreateNewClipsWithManualFades, global
+    // 0x152c364) and "Snap fade handles" (EESnapFadeHandles, 0x152c365). mixx's defaults.
+    bool leftResizing = true;
+    bool wheelNudging = true;
+    bool manualFades = false;
+    bool snapFadeHandles = false;
+    // round 190cg: "Automation follows clips" (Live's lock-envelopes switch turned round): a clip moved or copied along
+    // its track takes the track's lane automation with it. -1 = as the layout: on in the Clip-launch workflow, off in
+    // the others (which is what mixx did before); 0 / 1 = set by hand.
+    int automationFollowsClips = -1;
+    // round 190db: the window's workflow is the Clip-launch workflow (set with the layout style). The audio editor draws
+    // a warped clip in beats there, as Live's Clip View does; the Pattern workflow keeps its file-time view.
+    bool clipLaunchWorkflow = false;
+    // mixx's Playlist menu › Select › "Magic lasso" (EESelMagicAction, the PLForm's +0xb49; off in FL): circling clips with
+    // the mouse selects them (FUN_00e6ff80).
+    bool magicLasso = false;
+
+    // "Follow" (mixx's auto scrolling, round 162 / issue #9): the Playlist (Song mode) and the Piano Roll page along
+    // with the playhead while playing; off, they stay where the user scrolled. Saved with the UI options.
+    bool isFollowing (bool pianoRoll) const noexcept { return pianoRoll ? followPianoRoll : followPlaylist; }
+    void setFollowing (bool pianoRoll, bool on, bool save = true); // save: call onOptionsChanged
+    // The Channel Rack's and the Audio Editor's Follow (issue #12): the rack pages to the playing step of a long
+    // pattern, the Audio Editor to its playback position.
+    enum class FollowView { playlist, pianoRoll, channelRack, audioEditor };
+    bool isFollowingView (FollowView v) const noexcept
+    {
+        return v == FollowView::channelRack ? followRack : v == FollowView::audioEditor ? followAudioEditor : isFollowing (v == FollowView::pianoRoll);
+    }
+    void setFollowingView (FollowView v, bool on, bool save = true);
+    // Called after an option the main window saves changed here (it writes ui-options.txt).
+    std::function<void()> onOptionsChanged;
+
+private:
+    EditorGlobals() = default;
+    int gridOption = grid::screenOption, lastGridOption = grid::screenOption;
+    std::int64_t defaultNoteLength = 0;
+    bool followPlaylist = true, followPianoRoll = true, followRack = true, followAudioEditor = true;
+};
+
+// The global grid selector of the main toolbar: left-click picks the grid, right-click sets the
+// default note length.
+class GlobalGridBox final : public SnapBox,
+                            private juce::ChangeListener
+{
+public:
+    GlobalGridBox();
+    ~GlobalGridBox() override;
+
+    void mouseDown (const juce::MouseEvent& e) override;
+    static void showDefaultLengthMenu (juce::Component* target);
+
+private:
+    void changeListenerCallback (juce::ChangeBroadcaster*) override;
+};
+
+// --- overview strip ------------------------------------------------------------------------
+// The strip above the Piano Roll's and the Playlist's ruler: the whole content in miniature (drawn by
+// `paintContent`) with the visible window outlined. Drag the window to scroll, drag one of its edges to
+// zoom, click elsewhere to jump there (and keep dragging), double-click to show everything.
+// Units are the editor's (ticks); the editor calls setRange whenever its view changes.
+class OverviewBar final : public juce::Component
+{
+public:
+    OverviewBar();
+
+    void setRange (double total, double start, double length);
+    double getTotal() const noexcept { return total; }
+
+    // draws the miniature into `area` (the whole strip), `total` units across
+    std::function<void (juce::Graphics&, juce::Rectangle<float> area, double total)> paintContent;
+    // the user moved (same length) or resized (zoom) the window
+    std::function<void (double start, double length)> onChange;
+    std::function<void()> onShowAll;
+    double minLength = 1.0; // the shortest window the editor can zoom to
+
+    void paint (juce::Graphics& g) override;
+    void mouseMove (const juce::MouseEvent& e) override;
+    void mouseExit (const juce::MouseEvent& e) override;
+    void mouseDown (const juce::MouseEvent& e) override;
+    void mouseDrag (const juce::MouseEvent& e) override;
+    void mouseUp (const juce::MouseEvent& e) override;
+    void mouseDoubleClick (const juce::MouseEvent& e) override;
+
+private:
+    juce::Rectangle<float> windowArea() const;
+    gesture::OverviewGrab grabAt (int x) const;
+    void updateCursor (gesture::OverviewGrab g);
+
+    double total = 1.0, start = 0.0, length = 1.0;
+    gesture::OverviewGrab grab = gesture::OverviewGrab::none, hoverGrab = gesture::OverviewGrab::none;
+    gesture::OverviewWindow grabFrom;
+    bool dragging = false;
+};
+
+// --- Note inspector ------------------------------------------------------------------------
+// Edits velocity, pan, release, fine pitch, mod X/Y, slide and porta of `indices` (notes of the current
+// pattern) as one undo step on Apply; Revert puts the controls back. Time and length are offered when a
+// single note is inspected. `focus` is the note whose values are shown.
+std::unique_ptr<juce::Component> makeNoteInspector (AudioEngine& engine, std::vector<int> indices, int focus);
+
+// Opens the inspector in a call-out pointing at `screenArea`.
+void showNoteInspector (AudioEngine& engine, std::vector<int> indices, int focus, juce::Rectangle<int> screenArea);
+} // namespace mixx

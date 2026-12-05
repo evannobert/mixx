@@ -1,0 +1,124 @@
+#pragma once
+
+#include <utility>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <vector>
+
+namespace mixx
+{
+struct Marker;
+struct Song;
+
+// What mixx's Playlist marker actions do to playback (REA_rodada165f-markers.md), compiled once per song edit
+// into a fixed-size table the audio thread can follow without allocating: the position jumps (or playback pauses)
+// when it reaches `at`.
+struct MarkerJump
+{
+    enum class Kind : int
+    {
+        jump = 1,  // the position goes to `to` (Marker loop, Marker skip)
+        pause = 2, // playback stops at `at` (Marker pause); Play continues from there
+    };
+
+    std::int64_t at = 0;
+    Kind kind = Kind::jump;
+    std::int64_t to = 0;
+};
+
+struct MarkerPlan
+{
+    static constexpr int maxJumps = 64;
+    std::array<MarkerJump, maxJumps> jumps {}; // sorted by `at`
+    int count = 0;
+    std::int64_t wrapTo = 0;  // where Song mode goes back to at the song's end (mixx's "Loop" marker; else 0)
+    std::int64_t start = -1;  // mixx's "Start" marker: Play from the song's beginning starts here (< 0 = none)
+    std::int64_t songEnd = 0; // the song's end (> 0: overrides Song::songLength for the wrap)
+
+    // the first jump in (from, to]: reached by playing from `from` to `to` (nullptr = none)
+    const MarkerJump* firstIn (double from, double to) const noexcept
+    {
+        for (int i = 0; i < count; ++i)
+        {
+            const auto at = (double) jumps[(std::size_t) i].at;
+            if (at > from && at <= to)
+                return &jumps[(std::size_t) i];
+            if (at > to)
+                break;
+        }
+        return nullptr;
+    }
+};
+
+MarkerPlan makeMarkerPlan (const Song& song);
+
+// The transport's position is a double that moves by n · ticksPerSample per block, so a point it must stop at (the loop
+// region's end, a marker jump, a quantized jump) is reached up to a rounding error early or late. Both the "how many
+// samples until it" and the "has it been reached" tests take positions within transportTickEpsilon of the point as the
+// point: before (round 167q), the remaining 192000.00000001 samples of a loop pass were rounded up, so every wrap played
+// one sample more (100 wraps = 100 samples late).
+constexpr double transportTickEpsilon = 1.0e-6;
+inline bool transportReached (double position, double point) noexcept { return position >= point - transportTickEpsilon; }
+// The samples to play from `position` until `point` (1 at least, `n` at most).
+inline int transportSamplesUntil (double position, double point, double ticksPerSample, int n) noexcept
+{
+    if (ticksPerSample <= 0.0 || n <= 1)
+        return std::max (1, n);
+    const auto samples = std::ceil ((point - position - transportTickEpsilon) / ticksPerSample);
+    return samples >= (double) n ? n : std::max (1, (int) samples);
+}
+
+// One step of the audio thread's transport (Song mode, playing): how many of the `n` samples to play before a marker
+// jump / pause or the user's quantized jump (`pendingAt`, < 0 = none) falls due, and what happens after them.
+// Real-time safe (no allocation).
+struct MarkerStep
+{
+    int samples = 0;                    // play this many samples, then:
+    const MarkerJump* jump = nullptr;   // this marker jump / pause is due, or
+    bool userJump = false;              // the user's quantized jump is due
+};
+MarkerStep markerStep (const MarkerPlan& plan, double position, int n, double ticksPerSample, double pendingAt) noexcept;
+
+namespace markers
+{
+// "Quantize song jumps" (mixx's Playlist menu): 0 Off, 1 Beats, 2 Bars, 3 2 bars, 4 4 bars, 5 8 bars. The tick where a
+// jump asked at `position` happens (`position` itself when off).
+std::int64_t quantizedJumpTick (const Song& song, double position, int quantize);
+
+// Gives `marker` mixx's action `action` (Marker::none ... Marker::keyScale): "Time signature" makes it a signature change
+// (the song's current one at that point), any other action makes it a plain / action marker again.
+void setAction (const Song& song, Marker& marker, int action);
+// mixx's Playlist menu › Time markers:
+// "Add one every" N bars: plain markers on every N-th bar line of the time selection (else the whole song), named by
+// their bar number; lines that already have a marker are skipped.
+void addEvery (Song& song, int bars);
+// "Add jump to next bar": a Marker skip at `tick` and a plain marker one bar later — playback skips that bar
+// [SHOT fl_add_jump_next_bar.png]
+void addJumpToNextBar (Song& song, std::int64_t tick);
+// "Change to marker loop": the time selection becomes a marker loop (a Marker loop at its start, a marker at its end)
+// and the selection is cleared
+void changeToMarkerLoop (Song& song);
+
+// The Playlist's Time markers keys (round 167k, FL 2026's EEMarkerMainMenu):
+// Ctrl+T "Add auto" (FUN_0122a070 → FUN_00e546a0): a plain marker at `tick` named "Auto", "Auto #2", "Auto #3"... (the
+// first name no marker has); a marker already at `tick` is kept and nothing is added. The marker's index.
+int addAuto (Song& song, std::int64_t tick);
+// Shift+T "Place loop" (FUN_0122bb80): every song Loop marker goes; unless the old one was at `tick`, a Loop marker is
+// placed at `tick` (the same key again takes it away)
+void placeSongLoop (Song& song, std::int64_t tick);
+// Shift+Alt+T "Add time signature change..." (FUN_0122bd20): a num/den change at `from` (floored to a beat); when the
+// time selection ends at `to` > 0 before the song's end with no signature there, a change back to the signature that
+// was in force at `from` is added at `to` (floored to a beat), so only the selection changes
+void addSignatureChange (Song& song, std::int64_t from, std::int64_t to, int numerator, int denominator);
+// the time signature in force at `tick` (the last signature marker at or before it, else the song's beats per bar / 4)
+std::pair<int, int> signatureAt (const Song& song, std::int64_t tick);
+
+// mixx's name of an action ("Marker loop"...; English, for tr()), empty for none / unknown
+const char* actionName (int action) noexcept;
+// the action's short tag on the ruler (FL draws an icon): "" for plain markers
+const char* actionTag (int action) noexcept;
+} // namespace markers
+} // namespace mixx

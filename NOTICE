@@ -1,0 +1,20 @@
+mixx — Attribution & License Notice
+==================================
+
+mixx is free and open-source software distributed under the terms of the
+GNU Affero General Public License v3.0 (see LICENSE).
+
+Upstream Attribution
+--------------------
+
+mixx is derived from and builds upon **LYNX-SHARE** by **Ka1-S**:
+  https://github.com/Ka1-S/LYNX-SHARE
+
+All upstream LYNX code—including the core DSP engines, sequencer, project
+format (.lynx / .flp), plugin hosting, LYNX ASIO driver (asio/), platform
+abstractions, and base JUCE architecture—is credited to Ka1-S / LYNX-SHARE
+and remains licensed under the GNU Affero General Public License v3.0.
+
+mixx's modifications, theme, and custom UI components are likewise licensed
+under the GNU Affero General Public License v3.0. See THIRD_PARTY.md for the
+full list of open-source components and their respective licenses.
