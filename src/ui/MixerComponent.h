@@ -150,6 +150,8 @@ public:
     int insertForPlaylistRow (int row) const noexcept;
 
     int getSelectedTrack() const noexcept { return selected; }
+    void routeSelectionTo (int track, mixerops::RouteKind kind) { routeSelection (track, kind); }
+    void openTrackMenu (int track) { showMenu (track); }
     // The level a track's meter shows now, 0..1 (side 0 left, 1 right; round 183a: the Device View reads it while the
     // strips are on screen instead of taking the peaks they need).
     float shownLevel (int track, int side) const noexcept
@@ -164,6 +166,7 @@ public:
     std::function<void (int track, int slot)> onEffectClicked;
     std::function<void (int track, int slot)> onEffectRightClicked;
     std::function<void (int playlistRow, int heightPx)> onTrackHeightChanged;
+    std::function<void (double factor)> onVerticalZoom;
 
     // An effect dragged from the Browser's Plugin database onto a strip (round 162): it goes into that insert.
     std::function<void (int, EffectSlot)> onEffectDropped;
@@ -329,7 +332,8 @@ private:
     bool verticalStack = false;
     bool pinMasterOutside = false;
     int visibleWidth = 300;
-    int syncedRowHeight = 48;
+    int syncedRowHeight = 92;
+    std::map<int, int> customRowHeights;
     std::vector<int> syncedTrackTops;
     std::vector<int> rowToInsert;
     std::vector<int> insertToRow;
@@ -691,6 +695,7 @@ public:
     std::function<void (int track)> onTrackSelected;
     std::function<void (int track)> onTrackDoubleClicked;
     std::function<void (int playlistRow, int heightPx)> onTrackHeightChanged;
+    std::function<void (double factor)> onVerticalZoom;
     void syncVerticalLayout (int scrollY, int topOffset, int defaultRowH, const std::vector<int>& trackTops);
     int playlistRowForInsert (int insert) const noexcept { return strips.playlistRowForInsert (insert); }
     MixerStrips& getStripsForSnapshot() { return strips; }

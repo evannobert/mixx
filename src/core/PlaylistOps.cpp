@@ -440,10 +440,7 @@ bool makeAudioTrack (Song& song, int track)
                      ? song.playlistTracks[(std::size_t) track].mixerTrack : -1;
     if (mixer <= 0)
     {
-        const auto rowMap = mixerops::playlistRowToInsert (song);
-        const int preferred = (track >= 0 && track < (int) rowMap.size() && rowMap[(std::size_t) track] > 0)
-                                  ? rowMap[(std::size_t) track]
-                                  : (track + 1);
+        const int preferred = track + 1;
         if (preferred > 0 && preferred < (int) song.mixer.size() && ! linkedElsewhere (song, preferred, track))
             mixer = preferred;
         else
@@ -481,17 +478,10 @@ bool makeInstrumentTrack (Song& song, int track, int channel)
             && song.playlistTracks[(std::size_t) i].channel == channel)
             unassign (song, i);
     auto mixer = song.channels[(std::size_t) channel].mixerTrack;
-    if (song.linkTracksToMixer)
-    {
-        // Keep aligned with the Mixer insert displayed on this Playlist row whenever free
-        const auto rowMap = mixerops::playlistRowToInsert (song);
-        const int preferred = (track >= 0 && track < (int) rowMap.size() && rowMap[(std::size_t) track] > 0)
-                                  ? rowMap[(std::size_t) track]
-                                  : (track + 1);
-        if (preferred > 0 && preferred < (int) song.mixer.size() && ! linkedElsewhere (song, preferred, track))
-            mixer = preferred;
-    }
-    if (mixer <= 0 || mixer >= (int) song.mixer.size() || linkedElsewhere (song, mixer, track))
+    const int preferred = track + 1;
+    if (preferred > 0 && preferred < (int) song.mixer.size() && ! linkedElsewhere (song, preferred, track))
+        mixer = preferred;
+    else if (mixer <= 0 || mixer >= (int) song.mixer.size() || linkedElsewhere (song, mixer, track))
         mixer = freeMixerTrack (song);
     if (mixer <= 0)
         return false;
@@ -809,19 +799,13 @@ int audioMixerOf (const Song& song, int track)
 {
     if (track < 0)
         return -1;
-    // Use the exact Mixer insert aligned with this Playlist row (so dropping or moving audio onto Track 1
-    // never re-routes it into another row's insert like `vocal rec`).
-    const auto rowMap = mixerops::playlistRowToInsert (song);
-    if (track < (int) rowMap.size() && rowMap[(std::size_t) track] > 0)
-        return rowMap[(std::size_t) track];
     if (track < (int) song.playlistTracks.size())
     {
         const auto& t = song.playlistTracks[(std::size_t) track];
-        if (t.mixerTrack > 0 && t.mixerTrack < (int) song.mixer.size())
+        if (t.mode == PlaylistTrackMode::audio && t.mixerTrack > 0 && t.mixerTrack < (int) song.mixer.size())
             return t.mixerTrack;
     }
-    const int direct = track + 1;
-    return direct < (int) song.mixer.size() ? direct : -1;
+    return (track + 1 < (int) song.mixer.size()) ? (track + 1) : -1;
 }
 
 // the mixer track a touched clip asks for its channel, or -1 when it needs nothing (not an audio clip on an audio
@@ -955,10 +939,7 @@ bool dropOnHeader (Song& song, int track, const std::string& path, const std::st
         if (channel < 0)
         {
             channel = newChannel (InstrumentKind::audioClip);
-            const auto rowMap = mixerops::playlistRowToInsert (song);
-            const auto preferred = (track >= 0 && track < (int) rowMap.size() && rowMap[(std::size_t) track] > 0)
-                                       ? rowMap[(std::size_t) track]
-                                       : (track + 1);
+            const int preferred = track + 1;
             song.channels[(std::size_t) channel].mixerTrack =
                 (preferred > 0 && preferred < (int) song.mixer.size() && ! song.insertInUse (preferred))
                     ? preferred

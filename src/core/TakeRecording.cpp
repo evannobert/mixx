@@ -130,8 +130,18 @@ int playbackInsert (const Song& song, int recordedOn, RecordSource point)
     const auto inserts = (int) song.mixer.size();
     if (recordedOn <= 0 || recordedOn >= inserts)
         return -1;
-    if (point == RecordSource::externalInput)
+    if (point == RecordSource::externalInput || point == RecordSource::externalAndMixer)
         return recordedOn;
+    const auto& mt = song.mixer[(std::size_t) recordedOn];
+    if (! mt.toMaster)
+    {
+        auto lowest = -1;
+        for (const auto& send : mt.sends)
+            if (send.target > 0 && send.target < inserts && send.target != recordedOn && (lowest < 0 || send.target < lowest))
+                lowest = send.target;
+        if (lowest > 0)
+            return lowest;
+    }
     // a Playlist audio track linked to the insert (FL looks in the current arrangement: mixx's tracks are shared by all)
     if (std::any_of (song.playlistTracks.begin(), song.playlistTracks.end(),
                      [recordedOn] (const PlaylistTrack& pt) { return pt.mode == PlaylistTrackMode::audio && pt.mixerTrack == recordedOn; }))
@@ -140,14 +150,9 @@ int playbackInsert (const Song& song, int recordedOn, RecordSource point)
     // audio track, so the clip plays through the insert as on any linked audio track
     if (autolink::pairedTakeTrack (song, recordedOn) >= 0)
         return recordedOn;
-    const auto& mt = song.mixer[(std::size_t) recordedOn];
     if (mt.toMaster)
         return 0;
-    auto lowest = -1;
-    for (const auto& send : mt.sends)
-        if (send.target > 0 && send.target < inserts && send.target != recordedOn && (lowest < 0 || send.target < lowest))
-            lowest = send.target;
-    return lowest > 0 ? lowest : 0;
+    return 0;
 }
 
 int takeTrack (const Song& song, int insert, std::int64_t start, std::int64_t end)
@@ -155,6 +160,8 @@ int takeTrack (const Song& song, int insert, std::int64_t start, std::int64_t en
     const auto freeAt = [&] (int track) {
         return std::none_of (song.playlist.begin(), song.playlist.end(), [&] (const Clip& c) { return c.track == track && c.start < end && c.end() > start; });
     };
+    if (insert > 0 && freeAt (insert - 1))
+        return insert - 1;
     if (insert > 0)
         for (int t = 0; t < (int) song.playlistTracks.size(); ++t)
         {
@@ -239,8 +246,8 @@ void placeTakeClips (Song& song, const std::vector<TakeFile>& files, const std::
         // the recording insert's audio track holds the take; the track is linked only to an insert the clip plays
         // through (a take that plays through Master or a bus leaves its track as it was, as FL)
         const auto recorded = f.recordedOn >= 0 ? f.recordedOn : c.mixerTrack;
-        const auto insert = recorded;
-        const auto linkTo = recorded == c.mixerTrack ? recorded : -1;
+        const auto insert = c.mixerTrack > 0 ? c.mixerTrack : recorded;
+        const auto linkTo = c.mixerTrack > 0 ? c.mixerTrack : -1;
 
         const auto add = [&] (const Part& part, int track, bool muted) {
             Clip clip;
@@ -319,7 +326,8 @@ void placeTakeClips (Song& song, const std::vector<TakeFile>& files, const std::
         for (std::size_t k = 0; k < parts.size(); ++k)
         {
             const auto& part = parts[k];
-            const auto track = firstFreeTrack (song, previous + 1, part.start, part.start + part.length);
+            const auto track = k == 0 ? takeTrack (song, insert, part.start, part.start + part.length)
+                                      : firstFreeTrack (song, previous + 1, part.start, part.start + part.length);
             if ((int) song.playlistTracks.size() <= track)
                 song.playlistTracks.resize ((std::size_t) track + 1);
             add (part, track, passMuted);

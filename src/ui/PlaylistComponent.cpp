@@ -97,7 +97,21 @@ namespace
 {
 void swapPlaylistAndMixerTracks (Song& s, int a, int b)
 {
-    mixerops::swapPlaylistAndMixerRows (s, a, b);
+    if (a < 0 || b < 0 || a == b)
+        return;
+    const int need = std::max (a, b) + 1;
+    if ((int) s.playlistTracks.size() < need)
+        s.playlistTracks.resize ((std::size_t) need);
+    std::swap (s.playlistTracks[(std::size_t) a], s.playlistTracks[(std::size_t) b]);
+    s.forEachClipList ([a, b] (std::vector<Clip>& clips) {
+        for (auto& c : clips)
+        {
+            if (c.track == a) c.track = b;
+            else if (c.track == b) c.track = a;
+        }
+    });
+    if (a + 1 < (int) s.mixer.size() && b + 1 < (int) s.mixer.size())
+        mixerops::swapTracks (s, a + 1, b + 1);
 }
 constexpr float clipTitleHeight = 13.0f;
 
@@ -1295,6 +1309,8 @@ int PlaylistComponent::baseRowHeight() const
         return simpleTrackHeight;
     if (liveStyle)
         return liveTrackHeight;
+    if (headersHidden)
+        return juce::jmax (92, polish::clampTrackHeight (engine.getSong().playlistRowHeight));
     return juce::jmax (42, polish::clampTrackHeight (engine.getSong().playlistRowHeight));
 }
 
@@ -1517,6 +1533,8 @@ void PlaylistComponent::setHeadersHidden (bool hidden)
         return;
     headersHidden = hidden;
     updateHeaderWidth();
+    refreshTrackLayout();
+    updateScrollBars();
 }
 
 void PlaylistComponent::setVerticalScrollY (int y)
@@ -9119,14 +9137,8 @@ int PlaylistComponent::simpleInsert (int track) const
                 }
         }
     }
-    // Fallback to the exact Mixer insert aligned with this Playlist row (so Playlist & vertical Mixer always agree)
     if (track >= 0 && song.mixer.size() > 1)
-    {
-        const auto rowMap = mixerops::playlistRowToInsert (song);
-        if (track < (int) rowMap.size() && rowMap[(std::size_t) track] > 0)
-            return rowMap[(std::size_t) track];
         return juce::jlimit (1, (int) song.mixer.size() - 1, track + 1);
-    }
     return -1;
 }
 
@@ -14019,26 +14031,8 @@ bool addAudioClip (AudioEngine& engine, const juce::File& file, std::int64_t sta
                 if (m > 0 && m < (int) s.mixer.size())
                     linked = m;
             }
-            // For an unassigned track, use the mixer insert actually mapped to this row by playlistRowToInsert
-            // (and never steal an insert that already belongs to another track, such as a rec preset track on row 2!).
-            int rowInsert = 0;
-            if (linked <= 0 && track >= 0)
-            {
-                const auto rowMap = mixerops::playlistRowToInsert (s);
-                if (track < (int) rowMap.size())
-                {
-                    const int cand = rowMap[(std::size_t) track];
-                    if (cand > 0 && cand < (int) s.mixer.size() && trackmodes::canLinkToMixerTrack (s, track, cand))
-                        rowInsert = cand;
-                }
-                if (rowInsert <= 0)
-                {
-                    const int freeIns = autolink::insertForTrack (s, track);
-                    if (freeIns > 0 && freeIns < (int) s.mixer.size())
-                        rowInsert = freeIns;
-                }
-            }
-            c.mixerTrack = linked > 0 ? linked : (rowInsert > 0 ? rowInsert : s.claimFreeInsert());
+            const int directIns = (track >= 0 && track + 1 < (int) s.mixer.size()) ? (track + 1) : 0;
+            c.mixerTrack = linked > 0 ? linked : (directIns > 0 ? directIns : s.claimFreeInsert());
             if (loopBeats > 0.0f)
             {
                 c.sampler.stretchBeats = loopBeats;
@@ -15096,15 +15090,21 @@ void PlaylistComponent::setTrackHeightPx (int track, int heightPx)
 {
     if (track < 0)
         return;
-    engine.editSong ([track, heightPx] (Song& s) {
+    const int stored = heightPx <= 0 ? 0 : polish::clampTrackHeight ((int) std::lround ((double) heightPx / juce::jmax (0.1, trackZoom)));
+    engine.editSong ([track, stored] (Song& s) {
         if ((int) s.playlistTracks.size() <= track)
             s.playlistTracks.resize ((std::size_t) track + 1);
-        s.playlistTracks[(std::size_t) track].height = heightPx <= 0 ? 0 : polish::clampTrackHeight (heightPx);
+        s.playlistTracks[(std::size_t) track].height = stored;
         pltracks::unlockSize (s.playlistTracks[(std::size_t) track]);
     });
     refreshTrackLayout();
     updateScrollBars();
     repaint();
+}
+
+void PlaylistComponent::zoomTracksVertically (double factor)
+{
+    setTrackZoom (trackZoom * factor, tracksTop());
 }
 
 void PlaylistComponent::dropInstrumentOnTrack (int track, ChannelDef generator, std::int64_t /*dropTick*/)
@@ -15113,11 +15113,10 @@ void PlaylistComponent::dropInstrumentOnTrack (int track, ChannelDef generator, 
     const auto displayName = generator.name.empty() ? std::string ("Instrument") : generator.name;
     int chIdx = -1;
     engine.editSong ([&] (Song& s) {
-        const auto rowMap = mixerops::playlistRowToInsert (s);
-        const int insert = (track < (int) rowMap.size() && rowMap[(std::size_t) track] > 0) ? rowMap[(std::size_t) track] : (track + 1);
         if (track >= (int) s.playlistTracks.size())
             s.playlistTracks.resize ((std::size_t) track + 1);
         auto& tr = s.playlistTracks[(std::size_t) track];
+        const int insert = (track >= 0 && track + 1 < (int) s.mixer.size()) ? (track + 1) : s.claimFreeInsert();
         if (tr.channel >= 0 && tr.channel < (int) s.channels.size())
         {
             chIdx = tr.channel;
@@ -15160,11 +15159,10 @@ void PlaylistComponent::dropSampleOnTrack (int track, const juce::File& file, st
     gen.name = displayName;
     int chIdx = -1;
     engine.editSong ([&] (Song& s) {
-        const auto rowMap = mixerops::playlistRowToInsert (s);
-        const int insert = (track < (int) rowMap.size() && rowMap[(std::size_t) track] > 0) ? rowMap[(std::size_t) track] : (track + 1);
         if (track >= (int) s.playlistTracks.size())
             s.playlistTracks.resize ((std::size_t) track + 1);
         auto& tr = s.playlistTracks[(std::size_t) track];
+        const int insert = (track >= 0 && track + 1 < (int) s.mixer.size()) ? (track + 1) : s.claimFreeInsert();
         if (tr.channel >= 0 && tr.channel < (int) s.channels.size())
         {
             chIdx = tr.channel;

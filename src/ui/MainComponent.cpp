@@ -955,8 +955,10 @@ MainComponent::MainComponent (AudioEngine& e, bool restoreUserSettings)
         mixer.syncVerticalLayout (sy, topOff, rowH, tops);
     };
     mixer.onVerticalScrollChanged = [this] (int sy) { playlist.setVerticalScrollY (sy); };
-    mixer.onTrackSelected = [this] (int t) { if (t > 0) playlist.selectTrack (mixer.playlistRowForInsert (t)); };
+    mixer.onTrackSelected = [this] (int t) { if (t > 0) playlist.selectTrack (t - 1); };
     mixer.onTrackHeightChanged = [this] (int plRow, int heightPx) { playlist.setTrackHeightPx (plRow, heightPx); };
+    mixer.onVerticalZoom = [this] (double factor) { playlist.zoomTracksVertically (factor); };
+    playlist.notifyVerticalSync();
     mixer.onTrackDoubleClicked = [this] (int insert) {
         if (insert <= 0)
             return;

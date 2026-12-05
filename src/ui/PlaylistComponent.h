@@ -103,6 +103,7 @@ public:
     void dropInstrumentOnTrack (int track, ChannelDef generator, std::int64_t dropTick = 0);
     void dropSampleOnTrack (int track, const juce::File& file, std::int64_t dropTick = 0);
     void setTrackHeightPx (int track, int heightPx);
+    void zoomTracksVertically (double factor);
 
     // Double-click on a pattern clip opens it in: 0 = the Piano Roll when it has piano-roll notes, else the
     // Channel Rack; 1 = always the Channel Rack; 2 = always the Piano Roll. Alt+double-click opens the other one.
@@ -221,7 +222,7 @@ public:
     // The track headers' width: mixx's 96 px, the Simple workflow's wider headers (round 184a), or the linked headers
     // (round 190gz). updateHeaderWidth sets it; everything else only reads it.
     static constexpr int flHeaderWidth = 96, simpleHeaderWidth = 232, linkedHeaderWidth = 188;
-    bool headersHidden = true; // right-docked Mixer replaces the left track headers (1:1 row-aligned)
+    bool headersHidden = true; // docked left vertical Mixer serves as the track header column
     int headerWidth = 0;
     void setHeadersHidden (bool hidden);
     void setVerticalScrollY (int y);

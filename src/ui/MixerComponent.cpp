@@ -310,6 +310,8 @@ int MixerStrips::rowHeightOf (int t) const noexcept
     if (t == tracks) return 30;
     if (pinMasterOutside && t >= 1 && t < (int) rowHeights.size() && rowHeights[(std::size_t) t] > 0)
         return rowHeights[(std::size_t) t];
+    if (const auto it = customRowHeights.find (t); it != customRowHeights.end() && it->second > 0)
+        return it->second;
     return syncedRowHeight;
 }
 
@@ -329,22 +331,15 @@ void MixerStrips::updateSize()
     {
         rowYs.assign ((std::size_t) tracks + 1, hiddenX);
         rowHeights.assign ((std::size_t) tracks + 1, syncedRowHeight);
+        rowToInsert.clear();
+        insertToRow.clear();
         int y = 0;
         if (pinMasterOutside && tracks > 1)
         {
             rowYs[0] = hiddenX; // Master is pinned in masterBar above the viewport
-            const int numRows = tracks - 1;
-            rowToInsert = mixerops::playlistRowToInsert (song);
-            insertToRow.assign ((std::size_t) tracks, -1);
-            for (int row = 0; row < (int) rowToInsert.size(); ++row)
-                if (const int t = rowToInsert[(std::size_t) row]; t > 0 && t < tracks)
-                    insertToRow[(std::size_t) t] = row;
-
-            for (int row = 0; row < numRows && row < (int) rowToInsert.size(); ++row)
+            for (int t = 1; t < tracks; ++t)
             {
-                const int t = rowToInsert[(std::size_t) row];
-                if (t <= 0 || t >= tracks)
-                    continue;
+                const int row = t - 1;
                 int topY = 0, rowH = syncedRowHeight;
                 if (row + 1 < (int) syncedTrackTops.size())
                 {
@@ -364,15 +359,15 @@ void MixerStrips::updateSize()
         }
         else
         {
-            rowToInsert.clear();
-            insertToRow.clear();
             y = 2;
             for (int t = 0; t < tracks; ++t)
             {
                 if (isHidden (t))
                     continue;
+                const int rh = rowHeightOf (t);
                 rowYs[(std::size_t) t] = y;
-                y += rowHeightOf (t) + 1;
+                rowHeights[(std::size_t) t] = rh;
+                y += rh + 1;
             }
         }
         if (tracks < maxMixerTracks)
@@ -583,7 +578,7 @@ void MixerStrips::itemDropped (const SourceDetails& details)
         const auto file = BrowserComponent::draggedFile (details);
         if (isAudioSampleFile (file) && t > 0 && t < tracks && onSampleDropped != nullptr)
         {
-            onSampleDropped (verticalStack ? (playlistRowForInsert (t) + 1) : t, file);
+            onSampleDropped (t, file);
             return;
         }
         if (genpresetui::isPresetFile (file) && t > 0 && t < tracks && onInstrumentDropped != nullptr)
@@ -592,7 +587,7 @@ void MixerStrips::itemDropped (const SourceDetails& details)
             {
                 auto gen = genpresets::newChannel (*preset);
                 gen.name = file.getFileNameWithoutExtension().toStdString();
-                onInstrumentDropped (verticalStack ? (playlistRowForInsert (t) + 1) : t, std::move (gen));
+                onInstrumentDropped (t, std::move (gen));
                 return;
             }
         }
@@ -636,7 +631,7 @@ void MixerStrips::filesDropped (const juce::StringArray& files, int x, int y)
         const juce::File file (p);
         if (isAudioSampleFile (file) && t > 0 && t < tracks && onSampleDropped != nullptr)
         {
-            onSampleDropped (verticalStack ? (playlistRowForInsert (t) + 1) : t, file);
+            onSampleDropped (t, file);
             return;
         }
         if (genpresetui::isPresetFile (file) && t > 0 && t < tracks && onInstrumentDropped != nullptr)
@@ -645,7 +640,7 @@ void MixerStrips::filesDropped (const juce::StringArray& files, int x, int y)
             {
                 auto gen = genpresets::newChannel (*preset);
                 gen.name = file.getFileNameWithoutExtension().toStdString();
-                onInstrumentDropped (verticalStack ? (playlistRowForInsert (t) + 1) : t, std::move (gen));
+                onInstrumentDropped (t, std::move (gen));
                 return;
             }
         }
@@ -1551,6 +1546,12 @@ void MixerStrips::setHover (Part part, int t)
         return;
 
     auto dirty = [this] (int track) {
+        if (verticalStack)
+        {
+            if (track >= 0)
+                repaint (0, rowTop (track) - 2, getWidth(), rowHeightOf (track) + 4);
+            return;
+        }
         if (track >= 0 || track <= -2) // (≤ -2: a VCA strip)
             repaint (stripX (track) - 2, 0, stripWidthOf (track) + 4, getHeight());
     };
@@ -1581,15 +1582,11 @@ int MixerStrips::rowDividerAt (int y) const noexcept
 
 int MixerStrips::playlistRowForInsert (int insert) const noexcept
 {
-    if (pinMasterOutside && insert >= 1 && insert < (int) insertToRow.size() && insertToRow[(std::size_t) insert] >= 0)
-        return insertToRow[(std::size_t) insert];
     return juce::jmax (0, insert - 1);
 }
 
 int MixerStrips::insertForPlaylistRow (int row) const noexcept
 {
-    if (pinMasterOutside && row >= 0 && row < (int) rowToInsert.size() && rowToInsert[(std::size_t) row] > 0)
-        return rowToInsert[(std::size_t) row];
     return row + 1;
 }
 
@@ -2059,9 +2056,8 @@ void MixerStrips::paintVerticalStack (juce::Graphics& g)
                 if (ch.mixerTrack == t) { hasSource = true; break; }
             if (! hasSource)
             {
-                const int plRow = pinMasterOutside ? playlistRowForInsert (t) : (t - 1);
-                if (plRow >= 0 && plRow < (int) song.playlistTracks.size() && song.playlistTracks[(std::size_t) plRow].channel >= 0)
-                    hasSource = true;
+                for (const auto& pt : song.playlistTracks)
+                    if (pt.mixerTrack == t && pt.channel >= 0) { hasSource = true; break; }
             }
             theme::fillRoundRect (g, gearRect, 3.0f, colour::bg0.withAlpha (0.55f));
             g.setColour (hasSource ? colour::borderStrong : colour::border.withAlpha (0.55f));
@@ -2070,28 +2066,14 @@ void MixerStrips::paintVerticalStack (juce::Graphics& g)
                          hasSource ? colour::textPrimary.withAlpha (0.90f) : colour::textSecondary.withAlpha (0.72f));
         }
 
-        // Track name + FX indicator
+        // Track name + insert number (fixed FL/LYNX insert identity)
         auto name = juce::String::fromUTF8 (track.name.c_str());
-        if (t > 0 && (name.isEmpty() || name == "Insert " + juce::String (t)))
-        {
-            if (pinMasterOutside)
-            {
-                const int plRow = playlistRowForInsert (t);
-                if (plRow >= 0 && plRow < (int) song.playlistTracks.size() && ! song.playlistTracks[(std::size_t) plRow].name.empty())
-                    name = juce::String::fromUTF8 (song.playlistTracks[(std::size_t) plRow].name.c_str());
-                else
-                    name = "Track " + juce::String (plRow + 1);
-            }
-            else
-            {
-                for (const auto& pt : song.playlistTracks)
-                    if (pt.mixerTrack == t && ! pt.name.empty())
-                    {
-                        name = juce::String::fromUTF8 (pt.name.c_str());
-                        break;
-                    }
-            }
-        }
+        if (t == 0)
+            name = "Master";
+        else if (name.isEmpty() || name == "Insert " + juce::String (t))
+            name = "Insert " + juce::String (t);
+        else
+            name = juce::String (t) + "  " + name;
         auto nb = nameArea (t);
         const bool tallRow = h >= 60;
         if (! tallRow && t > 0)
@@ -2994,36 +2976,7 @@ void MixerStrips::mouseDown (const juce::MouseEvent& e)
     if (part == Part::arm)
     {
         if (flmods::popup (e.mods))
-        {
-            const auto& song = engine.getSong();
-            const bool postFx = t >= 0 && t < (int) song.mixer.size()
-                             && song.mixer[(std::size_t) t].recordSource != RecordSource::externalInput
-                             && song.mixer[(std::size_t) t].recordSource != RecordSource::externalAndMixer;
-            juce::PopupMenu menu;
-            menu.addSectionHeader (tr ("Recording"));
-            menu.addItem (tr ("Record Pre-FX (Dry)"), true, ! postFx, [this, t] {
-                engine.editSong ([t] (Song& s) {
-                    if (t >= 0 && t < (int) s.mixer.size())
-                        s.mixer[(std::size_t) t].recordSource = RecordSource::externalInput;
-                });
-                repaint();
-            });
-            menu.addItem (tr ("Record with FX (Post-FX)"), true, postFx, [this, t] {
-                engine.editSong ([t] (Song& s) {
-                    if (t >= 0 && t < (int) s.mixer.size())
-                        s.mixer[(std::size_t) t].recordSource = RecordSource::postEffects;
-                });
-                repaint();
-            });
-            menu.addSeparator();
-            menu.addItem (tr ("Audio input source..."), true, false, [this, t] {
-                mixerinput::showMenu (engine, t, this);
-            });
-            menu.addItem (tr ("Record to file..."), true, false, [this, t] {
-                mixerinput::chooseRecordTo (engine, t);
-            });
-            menu.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (juce::Rectangle<int> (e.getScreenX(), e.getScreenY(), 1, 1)));
-        }
+            mixerinput::showMenu (engine, t, this);
         else
             mixerinput::toggleArm (engine, t, this);
         repaint();
@@ -3372,8 +3325,16 @@ void MixerStrips::mouseDrag (const juce::MouseEvent& e)
     if (rowResizeTrack > 0)
     {
         const int newH = juce::jlimit (28, 420, rowResizeStartH + (e.y - rowResizeStartY));
-        if (onTrackHeightChanged)
-            onTrackHeightChanged (playlistRowForInsert (rowResizeTrack), newH);
+        if (pinMasterOutside && onTrackHeightChanged != nullptr)
+        {
+            onTrackHeightChanged (rowResizeTrack - 1, newH);
+        }
+        else
+        {
+            customRowHeights[rowResizeTrack] = newH;
+            updateSize();
+            repaint();
+        }
         return;
     }
     if (railStrip != railNone) // the cap goes on towards where the mouse is now
@@ -3395,65 +3356,22 @@ void MixerStrips::mouseDrag (const juce::MouseEvent& e)
 
     if (headerDragTrack > 0)
     {
-        static int lastHeaderDragY = 0;
         if (! headerDragged)
         {
             if (std::abs (verticalStack ? e.getDistanceFromDragStartY() : e.getDistanceFromDragStartX()) < 6)
                 return;
             headerDragged = true;
-            lastHeaderDragY = e.getMouseDownY();
         }
 
         setMouseCursor (verticalStack ? juce::MouseCursor::UpDownResizeCursor : juce::MouseCursor::LeftRightResizeCursor);
         const auto count = (int) engine.getSong().mixer.size();
         const auto target = trackAt (e.getPosition());
         if (target < 1 || target >= count)
-        {
-            lastHeaderDragY = e.y;
             return;
-        }
 
-        if (verticalStack)
-        {
-            const int dy = e.y - lastHeaderDragY;
-            lastHeaderDragY = e.y;
-            const int targetRow = playlistRowForInsert (target);
-            int selectedRow = playlistRowForInsert (selected);
-            if (targetRow > selectedRow && dy > 0)
-            {
-                for (int guard = 0; guard < count && selectedRow < targetRow; ++guard)
-                {
-                    const int nextRow = selectedRow + 1;
-                    const int nextIns = insertForPlaylistRow (nextRow);
-                    const int mid = rowTop (nextIns) + rowHeightOf (nextIns) / 2;
-                    if (nextRow == targetRow && e.y < mid)
-                        break;
-                    if (! moveSelected (1))
-                        break;
-                    selectedRow = playlistRowForInsert (selected);
-                }
-            }
-            else if (targetRow < selectedRow && dy < 0)
-            {
-                for (int guard = 0; guard < count && selectedRow > targetRow; ++guard)
-                {
-                    const int prevRow = selectedRow - 1;
-                    const int prevIns = insertForPlaylistRow (prevRow);
-                    const int mid = rowTop (prevIns) + rowHeightOf (prevIns) / 2;
-                    if (prevRow == targetRow && e.y > mid)
-                        break;
-                    if (! moveSelected (-1))
-                        break;
-                    selectedRow = playlistRowForInsert (selected);
-                }
-            }
-        }
-        else
-        {
-            for (int guard = 0; guard < count && selected != target; ++guard)
-                if (! moveSelected (target < selected ? -1 : 1))
-                    break;
-        }
+        for (int guard = 0; guard < count && selected != target; ++guard)
+            if (! moveSelected (target < selected ? -1 : 1))
+                break;
 
         headerDragTrack = selected;
         repaint();
@@ -3594,64 +3512,63 @@ bool MixerStrips::moveSelected (int delta)
         return false;
 
     const int dir = delta < 0 ? -1 : 1;
-    const int count = (int) engine.getSong().mixer.size();
-
-    if (verticalStack && pinMasterOutside && count > 1)
-    {
-        const int numRows = count - 1;
-        std::vector<int> rows;
-        rows.reserve (selection.size());
-        for (int t : selection)
-            if (t >= 1 && t < count)
-                rows.push_back (playlistRowForInsert (t));
-        std::sort (rows.begin(), rows.end());
-        rows.erase (std::unique (rows.begin(), rows.end()), rows.end());
-
-        if (rows.empty() || (dir < 0 && rows.front() <= 0) || (dir > 0 && rows.back() >= numRows - 1))
-            return false;
-
-        if (dir > 0)
-            std::reverse (rows.begin(), rows.end());
-
-        const int primaryRow = selected >= 1 && selected < count ? playlistRowForInsert (selected) : rows.front();
-
-        bool ok = false;
-        engine.editSongStructural ([&] (Song& s) {
-            for (int r : rows)
-                if (mixerops::swapPlaylistAndMixerRows (s, r, r + dir))
-                    ok = true;
-        });
-
-        if (ok)
-        {
-            // Keep syncedTrackTops heights in sync immediately so subsequent drag steps in the same gesture
-            // read fresh row tops/heights without waiting for PlaylistComponent's async ChangeBroadcaster sync.
-            for (int r : rows)
-            {
-                const int lo = juce::jmin (r, r + dir);
-                if (lo >= 0 && lo + 2 < (int) syncedTrackTops.size())
-                {
-                    const int hHi = syncedTrackTops[(std::size_t) lo + 2] - syncedTrackTops[(std::size_t) lo + 1];
-                    syncedTrackTops[(std::size_t) lo + 1] = syncedTrackTops[(std::size_t) lo] + hHi;
-                }
-            }
-            updateSize();
-
-            std::vector<int> movedIns;
-            movedIns.reserve (rows.size());
-            for (int r : rows)
-                movedIns.push_back (insertForPlaylistRow (r + dir));
-            const int newPrimary = juce::jlimit (1, count - 1, insertForPlaylistRow (juce::jlimit (0, numRows - 1, primaryRow + dir)));
-            setSelection (movedIns, newPrimary);
-        }
-        return ok;
-    }
 
     auto moved = selection;
     bool ok = false;
-    engine.editSongStructural ([&] (Song& s) {
-        ok = mixerops::moveTracks (s, moved, delta);
-    });
+    if (verticalStack && pinMasterOutside)
+    {
+        engine.editSongStructural ([&] (Song& s) {
+            const auto count = (int) s.mixer.size();
+            std::sort (moved.begin(), moved.end());
+            moved.erase (std::unique (moved.begin(), moved.end()), moved.end());
+            moved.erase (std::remove_if (moved.begin(), moved.end(), [count] (int t) { return t <= 0 || t >= count; }), moved.end());
+            if (moved.empty() || (dir < 0 && moved.front() == 1) || (dir > 0 && moved.back() == count - 1))
+                return;
+
+            auto swapPlaylistRows = [&s] (int rowA, int rowB) {
+                if (rowA < 0 || rowB < 0 || rowA == rowB)
+                    return;
+                const int need = std::max (rowA, rowB) + 1;
+                if ((int) s.playlistTracks.size() < need)
+                    s.playlistTracks.resize ((std::size_t) need);
+                std::swap (s.playlistTracks[(std::size_t) rowA], s.playlistTracks[(std::size_t) rowB]);
+                s.forEachClipList ([rowA, rowB] (std::vector<Clip>& clips) {
+                    for (auto& c : clips)
+                    {
+                        if (c.track == rowA) c.track = rowB;
+                        else if (c.track == rowB) c.track = rowA;
+                    }
+                });
+            };
+
+            if (dir < 0)
+            {
+                for (auto& t : moved)
+                {
+                    mixerops::swapTracks (s, t, t - 1);
+                    swapPlaylistRows (t - 1, t - 2);
+                    --t;
+                }
+            }
+            else
+            {
+                for (auto it = moved.rbegin(); it != moved.rend(); ++it)
+                {
+                    const int t = *it;
+                    mixerops::swapTracks (s, t, t + 1);
+                    swapPlaylistRows (t - 1, t);
+                    ++*it;
+                }
+            }
+            ok = true;
+        });
+    }
+    else
+    {
+        engine.editSongStructural ([&] (Song& s) {
+            ok = mixerops::moveTracks (s, moved, delta);
+        });
+    }
 
     if (ok)
         setSelection (moved, juce::jlimit (1, (int) engine.getSong().mixer.size() - 1, selected + dir));
@@ -3784,12 +3701,24 @@ juce::PopupMenu MixerStrips::buildSendMenu (int t)
 
 void MixerStrips::mouseMagnify (const juce::MouseEvent&, float scaleFactor)
 {
+    if (verticalStack && pinMasterOutside && onVerticalZoom != nullptr && scaleFactor > 0.0f && std::abs (scaleFactor - 1.0f) > 1e-4f)
+    {
+        onVerticalZoom ((double) scaleFactor);
+        return;
+    }
     if (scaleFactor > 0.0f && std::abs (scaleFactor - 1.0f) > 1e-4f)
         setHorizontalZoom (horizontalZoom * scaleFactor);
 }
 
 void MixerStrips::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
 {
+    if (verticalStack && pinMasterOutside && (e.mods.isAltDown() || e.mods.isCommandDown() || e.mods.isCtrlDown()) && wheel.deltaY != 0.0f && onVerticalZoom != nullptr)
+    {
+        const double factor = wheel.isSmooth ? std::pow (2.0, (double) wheel.deltaY * 1.4)
+                                             : (wheel.deltaY > 0.0f ? 1.12 : 1.0 / 1.12);
+        onVerticalZoom (factor);
+        return;
+    }
     if ((e.mods.isCommandDown() || e.mods.isCtrlDown()) && wheel.deltaY != 0.0f)
     {
         const float factor = wheel.isSmooth ? (float) std::pow (2.0, (double) wheel.deltaY * 1.4)
@@ -3999,12 +3928,32 @@ void MixerStrips::mouseDoubleClick (const juce::MouseEvent& e)
                 }
             }
         }
-        if (const int rt = rowDividerAt (e.y); rt > 0 && rt < (int) engine.getSong().mixer.size() && onTrackHeightChanged)
+        int rt = rowDividerAt (e.y);
+        if (rt <= 0 && e.x >= getWidth() - 16)
+        {
+            const int tr = trackAt (e.getPosition());
+            if (tr > 0 && e.y >= rowTop (tr) + rowHeightOf (tr) - 16)
+                rt = tr;
+        }
+        if (rt > 0 && rt < (int) engine.getSong().mixer.size())
         {
             const int fxCount = (int) engine.getSong().mixer[(std::size_t) rt].effects.size();
             const int fitH = juce::jmax (76, 54 + (fxCount + 1) * 19 + 8);
             const int curH = rowHeightOf (rt);
-            onTrackHeightChanged (playlistRowForInsert (rt), std::abs (curH - fitH) <= 4 ? 0 : fitH);
+            const int targetH = std::abs (curH - fitH) <= 4 ? 0 : fitH;
+            if (pinMasterOutside && onTrackHeightChanged != nullptr)
+            {
+                onTrackHeightChanged (rt - 1, targetH);
+            }
+            else
+            {
+                if (targetH == 0)
+                    customRowHeights.erase (rt);
+                else
+                    customRowHeights[rt] = targetH;
+                updateSize();
+                repaint();
+            }
             return;
         }
     }
@@ -8766,6 +8715,7 @@ void showMenu (AudioEngine& engine, int track, juce::Component* target, std::fun
         menu.addSeparator();
         menu.addItem (tr ("Record safe (can't be armed)"), true, mt.recordSafe,
                       [&engine, track, safe = mt.recordSafe] { engine.setInsertRecordSafe (track, ! safe); });
+        menu.addItem (tr ("Record to file..."), true, ! mt.recordTo.empty(), [&engine, track] { chooseRecordTo (engine, track); });
     }
 
     menu.addSeparator();
@@ -8782,7 +8732,7 @@ void showMenu (AudioEngine& engine, int track, juce::Component* target, std::fun
 
 juce::String armHint (const AudioEngine& engine, int track)
 {
-    auto text = tr ("Record arm: Rec + Play records this insert into a Playlist clip  [RMB] record to a file");
+    auto text = tr ("Record arm: Rec + Play records this insert into a Playlist clip  [RMB] input & recording options");
     if (track <= 0 || track >= (int) engine.getSong().mixer.size())
         return text;
     // mixx's hint names the position: "Recording: Post EQ" (round 168x; changed in the input box's menu)
@@ -8975,6 +8925,10 @@ MixerComponent::MixerComponent (AudioEngine& e)
     strips.onTrackHeightChanged = [this] (int plRow, int heightPx) {
         if (onTrackHeightChanged)
             onTrackHeightChanged (plRow, heightPx);
+    };
+    strips.onVerticalZoom = [this] (double factor) {
+        if (onVerticalZoom)
+            onVerticalZoom (factor);
     };
     strips.onEffectDropped = [this] (int track, EffectSlot fx) {
         strips.selectTrack (track);
@@ -9287,9 +9241,38 @@ void MixerComponent::PinnedMasterBar::mouseDown (const juce::MouseEvent& e)
     const bool showRoute = sel > 0 && sel < (int) engine.getSong().mixer.size();
     const bool routed = showRoute && engine.getSong().routes (sel, 0);
 
-    // Left vertical routing lane on Master
+    // Left vertical routing lane on Master (matches MixerStrips Part::route / Part::send FL routing semantics)
     if (showRoute && e.x < 46)
     {
+        const auto sources = strips.getSelection();
+        using K = mixerops::RouteKind;
+        if (flmods::popup (e.mods))
+        {
+            juce::PopupMenu menu;
+            menu.addItem (tr ("Route to this track"), true, routed, [this] { strips.routeSelectionTo (0, K::route); });
+            menu.addItem (tr ("Route to this track only"), true, false, [this] { strips.routeSelectionTo (0, K::routeOnly); });
+            menu.addSeparator();
+            menu.addItem (tr ("Sidechain to this track"), true, false, [this] { strips.routeSelectionTo (0, K::sidechain); });
+            menu.addItem (tr ("Sidechain to this track only"), true, false, [this] { strips.routeSelectionTo (0, K::sidechainOnly); });
+            if (routed)
+            {
+                menu.addSeparator();
+                menu.addItem (tr ("Disconnect"), true, false, [this, sources] {
+                    engine.editSong ([sources] (Song& s) { mixerops::switchSelectedRoute (s, sources, 0, false); });
+                    strips.repaint();
+                    repaint();
+                });
+            }
+            menu.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (juce::Rectangle<int> (e.getScreenX(), e.getScreenY(), 1, 1)));
+            return;
+        }
+        if (flmods::ctrl (e.mods) || e.mods.isShiftDown())
+        {
+            strips.routeSelectionTo (0, flmods::ctrl (e.mods) ? (e.mods.isShiftDown() ? K::sidechainOnly : K::routeOnly) : K::sidechain);
+            strips.repaint();
+            repaint();
+            return;
+        }
         if (routed && e.x >= 12 && e.x <= 34)
         {
             dragMode = 2;
@@ -9297,10 +9280,8 @@ void MixerComponent::PinnedMasterBar::mouseDown (const juce::MouseEvent& e)
             dragStartVol = faderPosition (engine.getSong().routeLevel (sel, 0));
             return;
         }
-        engine.editSong ([sel, routed] (Song& s) {
-            s.setRoute (sel, 0, ! routed);
-            if (! routed)
-                s.setRouteLevel (sel, 0, 1.0f);
+        engine.editSong ([sources, routed] (Song& s) {
+            mixerops::switchSelectedRoute (s, sources, 0, ! routed);
         });
         strips.repaint();
         repaint();
@@ -9309,6 +9290,11 @@ void MixerComponent::PinnedMasterBar::mouseDown (const juce::MouseEvent& e)
 
     strips.selectTrack (0);
     repaint();
+    if (flmods::popup (e.mods))
+    {
+        strips.openTrackMenu (0);
+        return;
+    }
 
     const juce::Rectangle<int> muteBox = tallRow ? juce::Rectangle<int> (rx, 20, 18, 16)
                                                  : juce::Rectangle<int> (rx, (h - 16) / 2, 16, 16);

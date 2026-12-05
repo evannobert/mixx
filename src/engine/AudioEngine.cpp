@@ -2232,7 +2232,8 @@ AudioEngine::LiveRecording AudioEngine::liveRecording() const
             const auto from = (std::int64_t) span.start, to = from + std::max<std::int64_t> (1, (std::int64_t) span.length);
             for (const auto& take : openTakes)
             {
-                auto track = takes::takeTrack (song, take->track > 0 ? take->track : -1, from, to);
+                const auto previewInsert = take->playThrough > 0 ? take->playThrough : (take->track > 0 ? take->track : -1);
+                auto track = takes::takeTrack (song, previewInsert, from, to);
                 for (const auto used : liveTakeTracks)
                     if (used >= track)
                         track = used + 1;
@@ -2483,6 +2484,21 @@ void AudioEngine::startAudioTake()
     std::vector<Wanted> wanted;
     std::vector<int> withoutInput;
 
+    auto hasMixerFeed = [this] (int target) {
+        for (int src = 1; src < (int) song.mixer.size(); ++src)
+        {
+            if (src == target)
+                continue;
+            for (const auto& s : song.mixer[(std::size_t) src].sends)
+                if (s.target == target && s.level > 0.0f)
+                    return true;
+        }
+        for (const auto& ch : song.channels)
+            if (ch.mixerTrack == target)
+                return true;
+        return false;
+    };
+
     for (const auto t : armedInserts)
     {
         if (t <= 0 || t >= (int) song.mixer.size() || (int) wanted.size() >= maxTakes)
@@ -2497,7 +2513,12 @@ void AudioEngine::startAudioTake()
             continue;
         }
         if (count == 0)
-            withoutInput.push_back (t);
+        {
+            if (hasMixerFeed (t))
+                wanted.push_back ({ t, 0, 2, RecordSource::externalAndMixer, false });
+            else
+                withoutInput.push_back (t);
+        }
         else
             wanted.push_back ({ t, first, count });
     }
@@ -4550,10 +4571,7 @@ void AudioEngine::prepareFlpImport (const juce::File& file, const std::map<std::
                 out.song = std::move (*song);
             }
             else
-            {
                 out.song = importFlp (*project, options);
-                mixerops::normalizeImportedFlpRouting (out.song);
-            }
             loadtrace::add ("import", loadtrace::msSince (t));
         }
         loadtrace::add ("missing_roots", 0.0, (int) roots->missingRoots().size());
