@@ -4534,24 +4534,57 @@ public:
         {
             if (! signedIn)
             {
-                const int totalCards = 6; // Sign in (1) + Explore genres (4) + Create (1)
-                const int secCount = 3;
+                const auto gRoot = vibezlikes::genresRootFolder();
+                juce::Array<juce::File> pubTracks;
+                std::set<juce::String> seenPub;
+                auto addPubTrack = [&] (const juce::File& f) {
+                    if (pubTracks.size() >= 4 || ! f.existsAsFile() || ! isAudioExt (f.getFileExtension().toLowerCase()))
+                        return;
+                    if (vibezUsableOnly && ! isFileUsable (f))
+                        return;
+                    if (seenPub.insert (f.getFileName().toLowerCase()).second)
+                        pubTracks.add (f);
+                };
+                for (const auto& f : collectAudioFiles (gRoot.getChildFile ("Trending"), 8))
+                    addPubTrack (f);
+                if (pubTracks.size() < 4)
+                    for (const auto& gs : vibezlikes::genreSpecs())
+                    {
+                        if (pubTracks.size() >= 4) break;
+                        for (const auto& f : collectAudioFiles (gRoot.getChildFile (gs.name), 4))
+                            addPubTrack (f);
+                    }
+                if (pubTracks.isEmpty())
+                {
+                    vibezlikes::syncGenreAsync ("Trending", [safe = juce::Component::SafePointer<CoverShelf> (this)] {
+                        if (safe != nullptr && safe->isVibezMode())
+                            safe->rebuildVibezPage (false);
+                    });
+                }
+
+                const auto& allSpecs = vibezlikes::genreSpecs();
+                const int browseCount = juce::jmin (8, (int) allSpecs.size());
+                const int totalCards = 1 + pubTracks.size() + 4 + browseCount + 1;
+                const int secCount = pubTracks.isEmpty() ? 4 : 5;
                 int secExtra = 10;
                 gapX = 5;
                 const int fixedOverhead = padX * 2 + (totalCards - 1) * gapX + (secCount - 1) * secExtra;
-                const int fitW = (viewW - fixedOverhead) / totalCards;
+                const int fitW = (viewW - fixedOverhead) / juce::jmax (1, totalCards);
                 const int maxWForHeight = juce::jmax (50, availH - 22);
                 sqW = juce::jlimit (48, maxWForHeight, fitW);
                 sqH = juce::jmin (availH, sqW + 25);
 
                 int rem = viewW - padX * 2 - totalCards * sqW - (totalCards - 1) * gapX - (secCount - 1) * secExtra;
-                if (rem > 0)
+                if (rem > 0 && totalCards > 1)
                 {
-                    const int addGap = rem / (totalCards - 1);
-                    gapX += addGap;
-                    rem -= addGap * (totalCards - 1);
+                    const int addGap = juce::jmin (12 - gapX, rem / (totalCards - 1));
+                    if (addGap > 0)
+                    {
+                        gapX += addGap;
+                        rem -= addGap * (totalCards - 1);
+                    }
                 }
-                if (rem > 0)
+                if (rem > 0 && secCount > 1)
                 {
                     const int addSec = rem / (secCount - 1);
                     secExtra += addSec;
@@ -4575,8 +4608,42 @@ public:
                     curX += homeSecExtra + (trailingRem > 0 ? (--trailingRem, 1) : 0);
                 }
 
+                if (! pubTracks.isEmpty())
+                {
+                    const int secStart = curX;
+                    for (int i = 0; i < pubTracks.size(); ++i)
+                    {
+                        addSquareTrack (curX, pubTracks[i]);
+                        curX += sqW + gapX;
+                    }
+                    vibezSections.push_back ({ tr ("Trending on vibez"), tr ("Click to listen \u00b7 sign in to drag"), secStart, secY, curX - secStart - gapX });
+                    curX += homeSecExtra + (trailingRem > 0 ? (--trailingRem, 1) : 0);
+                }
+
                 addGenresYouLikeSection();
                 curX += (homeSecExtra - 10) + (trailingRem > 0 ? (--trailingRem, 1) : 0);
+
+                if (browseCount > 0)
+                {
+                    const int secStart = curX;
+                    for (int i = 0; i < browseCount; ++i)
+                    {
+                        const auto& gs = allSpecs[(std::size_t) i];
+                        VibezHitItem it;
+                        it.kind = VibezHitItem::Kind::folder;
+                        it.genreName = gs.name;
+                        it.file = gRoot.getChildFile (gs.name);
+                        it.title = tr (gs.name);
+                        it.subtitle = tr ("Genre");
+                        it.colour = juce::Colour (gs.colour);
+                        it.iconCode = gs.iconCode;
+                        it.bounds = { curX, cardsY, sqW, sqH };
+                        vibezItems.push_back (std::move (it));
+                        curX += sqW + gapX;
+                    }
+                    vibezSections.push_back ({ tr ("Browse genres"), tr ("Public catalogs"), secStart, secY, curX - secStart - gapX });
+                    curX += homeSecExtra + (trailingRem > 0 ? (--trailingRem, 1) : 0);
+                }
 
                 {
                     const int flushX = juce::jmax (curX, viewW - padX - sqW);
@@ -6304,6 +6371,7 @@ public:
                 VibezNavState next;
                 next.page = VibezPage::detail;
                 next.detailTitle = it.title;
+                next.detailGenre = it.genreName;
                 next.detailDir = it.file;
                 next.detailColour = it.colour;
                 navigateVibez (std::move (next), true);
