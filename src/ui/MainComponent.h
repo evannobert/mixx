@@ -672,19 +672,26 @@ private:
     // mixx's Snap panel: the magnet before the snap box (TToolbarForm.SnapLabel, a click toggles the snap like Backspace;
     // round 170e, Busy Works review #5)
     IconButton snapToggleButton { "snapToggle", Icon::magnet };
-    struct VibezStrip final : public juce::Component
+    struct VibezStrip final : public juce::Component, private juce::Timer
     {
+        ~VibezStrip() override { stopTimer(); }
         juce::String username = "Sign in";
         juce::String displayName;
         bool signedIn = false;
         int unreadCount = 0;
-        juce::Image avatarImage, bannerImage;
+        juce::Image avatarImage, bannerImage, defaultAvatarMask;
+        std::vector<juce::Image> avatarFrames, bannerFrames;
+        std::size_t avatarFrameIdx = 0, bannerFrameIdx = 0;
         juce::Colour bannerStart, bannerEnd, avatarStart, avatarEnd;
+        juce::Colour avatarIconColour { 0xff9600ff };
         bool hasCustomBanner = false, hasCustomAvatar = false;
+        bool bannerSolid = false, avatarSolid = false;
         void loadProfileAppearanceAsync();
+        void clearProfileAppearance();
         std::function<void()> onNotifications, onMessages, onSaveVibez, onOpenVibez, onSettings, onSignIn, onSignOut;
         std::function<void (juce::String)> onRename;
         void paint (juce::Graphics& g) override;
+        void timerCallback() override;
         void mouseDown (const juce::MouseEvent& e) override;
         void mouseMove (const juce::MouseEvent& e) override;
         void mouseExit (const juce::MouseEvent& e) override;

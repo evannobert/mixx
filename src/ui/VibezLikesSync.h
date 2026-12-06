@@ -313,12 +313,20 @@ inline bool isOwnTrackForSession (const vibezapi::Session& sess,
 
 inline juce::var fetchProfile (const vibezapi::Session& s)
 {
-    const auto token = vibezapi::bearerToken (s);
-    if (token.isEmpty())
-        return {};
-    juce::var res;
-    if (vibezapi::postApi (vibezapi::apiUrl ("/api/mixx/profile"), token, {}, res).wasOk() && res.isObject())
-        return res["profile"].isObject() ? res["profile"] : res;
+    if (s.secret.isNotEmpty())
+    {
+        juce::var res;
+        if (vibezapi::postApi (vibezapi::apiUrl ("/api/mixx/profile"), s.secret, {}, res).wasOk() && res.isObject())
+            return res["profile"].isObject() ? res["profile"] : res;
+    }
+    if (s.uid.isNotEmpty())
+    {
+        const auto docUrl = "https://firestore.googleapis.com/v1/projects/vibez-73/databases/(default)/documents/profiles/"
+                            + juce::URL::addEscapeChars (s.uid.trim(), false);
+        juce::var doc;
+        if (vibezapi::getApi (docUrl, {}, doc).wasOk() && doc.isObject() && doc["fields"].isObject())
+            return doc["fields"];
+    }
     return {};
 }
 

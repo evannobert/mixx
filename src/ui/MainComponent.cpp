@@ -6,6 +6,7 @@
 #include "ui/AudioClipboard.h"
 #include "ui/MidiClipboard.h"
 #include "ui/VideoTracks.h"
+#include "ui/VideoMedia.h"
 #include "ui/AdrWindow.h"
 #include "ui/FirstSongTour.h" // (round 190fq: the support note waits for the Welcome screen)
 #include "ui/GamepadInput.h"
@@ -729,7 +730,7 @@ MainComponent::MainComponent (AudioEngine& e, bool restoreUserSettings)
         vibezStrip.signedIn = false;
         vibezStrip.username = "Sign in";
         vibezStrip.unreadCount = 0;
-        vibezStrip.repaint();
+        vibezStrip.clearProfileAppearance();
         if (notificationsSideCard) notificationsSideCard->setVisible (false);
         if (messagesSideCard) messagesSideCard->setVisible (false);
     };
@@ -10095,21 +10096,30 @@ void MainComponent::VibezStrip::paint (juce::Graphics& g)
         juce::Path pillClip;
         pillClip.addRoundedRectangle (pf, theme::radius::sm);
 
+        const auto activeBannerImg = ! bannerFrames.empty()
+                                         ? bannerFrames[bannerFrameIdx % bannerFrames.size()]
+                                         : bannerImage;
         bool darkText = true;
         {
             juce::Graphics::ScopedSaveState bgState (g);
             g.reduceClipRegion (pillClip);
-            if (bannerImage.isValid())
+            if (activeBannerImg.isValid())
             {
-                g.drawImage (bannerImage, pf, juce::RectanglePlacement::fillDestination);
-                g.setColour (juce::Colour (0x6e000000));
+                g.drawImage (activeBannerImg, pf, juce::RectanglePlacement::fillDestination);
+                g.setColour (juce::Colour (0x50000000));
                 g.fillRect (pf);
                 darkText = false;
             }
+            else if (hasCustomBanner && bannerSolid)
+            {
+                g.setColour (bannerStart);
+                g.fillRect (pf);
+                darkText = bannerStart.getPerceivedBrightness() > 0.56f;
+            }
             else if (hasCustomBanner)
             {
-                g.setGradientFill (juce::ColourGradient (bannerStart, pf.getX(), pf.getCentreY(),
-                                                         bannerEnd, pf.getRight(), pf.getCentreY(), false));
+                g.setGradientFill (juce::ColourGradient (bannerStart, pf.getTopLeft(),
+                                                         bannerEnd, pf.getBottomRight(), false));
                 g.fillRect (pf);
                 darkText = (bannerStart.getPerceivedBrightness() + bannerEnd.getPerceivedBrightness()) * 0.5f > 0.56f;
             }
@@ -10124,7 +10134,10 @@ void MainComponent::VibezStrip::paint (juce::Graphics& g)
         g.setColour (juce::Colour (0xff7040b0).withAlpha (0.7f));
         g.drawRoundedRectangle (pf, theme::radius::sm, 1.0f);
 
-        // Circular avatar from vibez.audio (or gradient + person icon fallback)
+        // Circular avatar from vibez.audio (photo/video or color/gradient + default-profile-avatar icon mask)
+        const auto activeAvatarImg = ! avatarFrames.empty()
+                                         ? avatarFrames[avatarFrameIdx % avatarFrames.size()]
+                                         : avatarImage;
         const float avD = std::max (14.0f, pf.getHeight() - 5.0f);
         const auto av = juce::Rectangle<float> (pf.getX() + 6.0f, pf.getCentreY() - avD * 0.5f, avD, avD);
         {
@@ -10132,15 +10145,31 @@ void MainComponent::VibezStrip::paint (juce::Graphics& g)
             juce::Path avClip;
             avClip.addEllipse (av);
             g.reduceClipRegion (avClip);
-            if (avatarImage.isValid())
+            if (activeAvatarImg.isValid())
             {
-                g.drawImage (avatarImage, av, juce::RectanglePlacement::fillDestination);
+                g.drawImage (activeAvatarImg, av, juce::RectanglePlacement::fillDestination);
             }
             else if (hasCustomAvatar)
             {
-                g.setGradientFill (juce::ColourGradient (avatarStart, av.getX(), av.getY(), avatarEnd, av.getRight(), av.getBottom(), false));
-                g.fillRect (av);
-                icons::drawGoogle (g, 0xf0d3, av.reduced (2.0f), juce::Colours::white);
+                if (avatarSolid)
+                {
+                    g.setColour (avatarStart);
+                    g.fillRect (av);
+                }
+                else
+                {
+                    g.setGradientFill (juce::ColourGradient (avatarStart, av.getTopLeft(), avatarEnd, av.getBottomRight(), false));
+                    g.fillRect (av);
+                }
+                if (defaultAvatarMask.isValid())
+                {
+                    g.setColour (avatarIconColour);
+                    g.drawImage (defaultAvatarMask, av, juce::RectanglePlacement::fillDestination, true);
+                }
+                else
+                {
+                    icons::drawGoogle (g, 0xf0d3, av.reduced (2.0f), avatarIconColour);
+                }
             }
             else
             {
@@ -10243,10 +10272,46 @@ void MainComponent::VibezStrip::mouseExit (const juce::MouseEvent&)
     setMouseCursor (juce::MouseCursor::NormalCursor);
 }
 
+void MainComponent::VibezStrip::clearProfileAppearance()
+{
+    stopTimer();
+    displayName.clear();
+    avatarImage = {};
+    bannerImage = {};
+    avatarFrames.clear();
+    bannerFrames.clear();
+    avatarFrameIdx = 0;
+    bannerFrameIdx = 0;
+    hasCustomBanner = false;
+    hasCustomAvatar = false;
+    bannerSolid = false;
+    avatarSolid = false;
+    repaint();
+}
+
+void MainComponent::VibezStrip::timerCallback()
+{
+    if (! isShowing())
+        return;
+    bool changed = false;
+    if (bannerFrames.size() > 1)
+    {
+        bannerFrameIdx = (bannerFrameIdx + 1) % bannerFrames.size();
+        changed = true;
+    }
+    if (avatarFrames.size() > 1)
+    {
+        avatarFrameIdx = (avatarFrameIdx + 1) % avatarFrames.size();
+        changed = true;
+    }
+    if (changed)
+        repaint();
+}
+
 void MainComponent::VibezStrip::loadProfileAppearanceAsync()
 {
     auto sess = vibezapi::loadSession();
-    if (! sess.signedIn || vibezapi::bearerToken (sess).isEmpty())
+    if (! sess.signedIn || (sess.uid.isEmpty() && vibezapi::bearerToken (sess).isEmpty()))
         return;
 
     std::thread ([safe = juce::Component::SafePointer<VibezStrip> (this), sess = std::move (sess)] () mutable {
@@ -10259,7 +10324,7 @@ void MainComponent::VibezStrip::loadProfileAppearanceAsync()
                 return juce::Colour ((juce::uint32) (0xff000000u | (juce::uint32) h.getHexValue32()));
             return fallback;
         };
-        auto fetchImg = [] (const juce::String& urlStr) -> juce::Image {
+        auto fetchBytes = [] (const juce::String& urlStr) -> juce::MemoryBlock {
             juce::String u = urlStr.trim();
             if (u.startsWith ("./")) u = "https://vibez.audio/" + u.substring (2);
             else if (u.startsWith ("/")) u = "https://vibez.audio" + u;
@@ -10267,56 +10332,136 @@ void MainComponent::VibezStrip::loadProfileAppearanceAsync()
                 return {};
             int code = 0;
             auto opts = juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
+                            .withNumRedirectsToFollow (2)
                             .withConnectionTimeoutMs (12000)
                             .withStatusCode (&code);
-            if (auto stream = juce::URL (u).createInputStream (opts); stream != nullptr && code >= 200 && code < 300)
+            if (auto stream = juce::URL::createWithoutParsing (u).createInputStream (opts); stream != nullptr && code >= 200 && code < 300)
             {
                 juce::MemoryBlock bytes;
-                stream->readIntoMemoryBlock (bytes, 8 * 1024 * 1024);
-                if (bytes.getSize() > 0)
-                    return juce::ImageFileFormat::loadFrom (bytes.getData(), bytes.getSize());
+                stream->readIntoMemoryBlock (bytes, 16 * 1024 * 1024);
+                return bytes;
             }
             return {};
+        };
+        auto fetchMediaFrames = [&fetchBytes] (const juce::String& urlStr, int maxWidth, int maxFrames) -> std::vector<juce::Image> {
+            const auto bytes = fetchBytes (urlStr);
+            if (bytes.getSize() == 0)
+                return {};
+            if (auto img = juce::ImageFileFormat::loadFrom (bytes.getData(), bytes.getSize()); img.isValid())
+                return { img };
+
+            const auto pathPart = urlStr.upToFirstOccurrenceOf ("?", false, false).toLowerCase();
+            juce::String ext = ".mp4";
+            for (const char* candidate : { ".mov", ".m4v", ".webm", ".mp4" })
+                if (pathPart.endsWith (candidate)) { ext = candidate; break; }
+
+            auto tmpFile = juce::File::createTempFile (ext);
+            std::vector<juce::Image> frames;
+            if (tmpFile.replaceWithData (bytes.getData(), bytes.getSize()))
+            {
+                if (auto reader = mixx::media::openNative (tmpFile))
+                {
+                    std::vector<std::uint8_t> bgra;
+                    int srcW = 0, srcH = 0;
+                    double t = 0.0, lastKept = -1.0;
+                    while ((int) frames.size() < maxFrames && reader->next (bgra, srcW, srcH, t))
+                    {
+                        if (srcW <= 0 || srcH <= 0)
+                            continue;
+                        if (lastKept >= 0.0 && t < lastKept + (1.0 / 15.0) - 0.005)
+                            continue;
+                        lastKept = t;
+                        const int dstW = juce::jmax (1, juce::jmin (srcW, maxWidth));
+                        const int dstH = juce::jmax (1, (int) std::lround ((double) srcH * (double) dstW / (double) srcW));
+                        juce::Image frame (juce::Image::ARGB, dstW, dstH, false);
+                        {
+                            juce::Image::BitmapData data (frame, juce::Image::BitmapData::writeOnly);
+                            mixx::media::scaleBgra (bgra.data(), srcW, srcH, srcW * 4, data.getLinePointer (0), dstW, dstH, data.lineStride);
+                        }
+                        frames.push_back (std::move (frame));
+                    }
+                }
+            }
+            tmpFile.deleteFile();
+            return frames;
         };
 
         auto dispName = vibezlikes::fieldStr (f, "display_name");
         if (dispName.isEmpty()) dispName = vibezlikes::fieldStr (f, "displayName");
+        if (dispName.isEmpty()) dispName = vibezlikes::fieldStr (f, "name");
         auto handleName = vibezlikes::fieldStr (f, "username");
         if (handleName.isEmpty()) handleName = vibezlikes::fieldStr (f, "handle");
+        handleName = handleName.trimCharactersAtStart ("@");
 
         auto avUrl = vibezlikes::fieldStr (f, "profile_image_url");
         if (avUrl.isEmpty()) avUrl = vibezlikes::fieldStr (f, "avatar_url");
         auto banUrl = vibezlikes::fieldStr (f, "banner_image_url");
         if (banUrl.isEmpty()) banUrl = vibezlikes::fieldStr (f, "profile_background_image_url");
 
-        const auto banMode = vibezlikes::fieldStr (f, "banner_mode");
-        const auto avMode  = vibezlikes::fieldStr (f, "profile_avatar_mode");
-        const auto banS = vibezlikes::fieldStr (f, "banner_start_color");
-        const auto banE = vibezlikes::fieldStr (f, "banner_end_color");
-        const auto avS  = vibezlikes::fieldStr (f, "profile_avatar_start_color");
-        const auto avE  = vibezlikes::fieldStr (f, "profile_avatar_end_color");
+        const auto banMode = vibezlikes::fieldStr (f, "banner_mode").trim().toLowerCase();
+        const auto avMode  = vibezlikes::fieldStr (f, "profile_avatar_mode").trim().toLowerCase();
+        auto banS = vibezlikes::fieldStr (f, "banner_start_color");
+        if (banS.isEmpty()) banS = vibezlikes::fieldStr (f, "palette_start");
+        auto banE = vibezlikes::fieldStr (f, "banner_end_color");
+        if (banE.isEmpty()) banE = vibezlikes::fieldStr (f, "palette_end");
+        auto avS  = vibezlikes::fieldStr (f, "profile_avatar_start_color");
+        if (avS.isEmpty()) avS = vibezlikes::fieldStr (f, "palette_start");
+        auto avE  = vibezlikes::fieldStr (f, "profile_avatar_end_color");
+        if (avE.isEmpty()) avE = vibezlikes::fieldStr (f, "palette_end");
+        auto avIcon = vibezlikes::fieldStr (f, "profile_avatar_icon_color");
+        if (avIcon.isEmpty()) avIcon = vibezlikes::fieldStr (f, "icon_color");
 
-        juce::Image avImg = (avMode != "gradient" && avUrl.isNotEmpty()) ? fetchImg (avUrl) : juce::Image();
-        juce::Image banImg = (banMode != "gradient" && banUrl.isNotEmpty()) ? fetchImg (banUrl) : juce::Image();
-        const bool hasBanGrad = banS.isNotEmpty() && banE.isNotEmpty();
-        const bool hasAvGrad  = avS.isNotEmpty() && avE.isNotEmpty();
+        const bool wantAvMedia = (avMode.isEmpty() || avMode == "photo" || avMode == "image") && avUrl.isNotEmpty();
+        const bool wantBanMedia = (banMode.isEmpty() || banMode == "photo" || banMode == "image") && banUrl.isNotEmpty();
+        auto avFrames = wantAvMedia ? fetchMediaFrames (avUrl, 96, 60) : std::vector<juce::Image> {};
+        auto banFrames = wantBanMedia ? fetchMediaFrames (banUrl, 320, 75) : std::vector<juce::Image> {};
+
+        juce::Image defaultMask;
+        if (avFrames.empty())
+        {
+            const auto maskBytes = fetchBytes ("https://vibez.audio/default-profile-avatar.png");
+            if (maskBytes.getSize() > 0)
+                defaultMask = juce::ImageFileFormat::loadFrom (maskBytes.getData(), maskBytes.getSize());
+        }
+
+        const bool banIsSolid = (banMode == "color");
+        const bool avIsSolid = (avMode == "color");
+        const bool hasBanCustom = banS.isNotEmpty() && (banIsSolid || banE.isNotEmpty());
+        const bool hasAvCustom  = avS.isNotEmpty() && (avIsSolid || avE.isNotEmpty());
         const auto cBanS = parseHex (banS, theme::colour::vibezAqua);
         const auto cBanE = parseHex (banE, theme::colour::mixxPurple);
         const auto cAvS  = parseHex (avS, theme::colour::vibezAqua);
         const auto cAvE  = parseHex (avE, theme::colour::mixxPurple);
+        const auto cAvIcon = parseHex (avIcon, juce::Colour (0xff9600ff));
 
-        juce::MessageManager::callAsync ([safe, dispName, handleName, avImg, banImg, hasBanGrad, hasAvGrad, cBanS, cBanE, cAvS, cAvE] {
+        juce::MessageManager::callAsync ([safe, dispName, handleName,
+                                          avFrames = std::move (avFrames), banFrames = std::move (banFrames),
+                                          defaultMask, hasBanCustom, hasAvCustom, banIsSolid, avIsSolid,
+                                          cBanS, cBanE, cAvS, cAvE, cAvIcon] () mutable {
             if (safe == nullptr) return;
             if (dispName.isNotEmpty()) safe->displayName = dispName;
             if (handleName.isNotEmpty()) safe->username = handleName;
-            safe->avatarImage = avImg;
-            safe->bannerImage = banImg;
-            safe->hasCustomBanner = hasBanGrad;
-            safe->hasCustomAvatar = hasAvGrad;
+            safe->avatarFrames = std::move (avFrames);
+            safe->bannerFrames = std::move (banFrames);
+            safe->avatarFrameIdx = 0;
+            safe->bannerFrameIdx = 0;
+            safe->avatarImage = safe->avatarFrames.empty() ? juce::Image() : safe->avatarFrames[0];
+            safe->bannerImage = safe->bannerFrames.empty() ? juce::Image() : safe->bannerFrames[0];
+            if (defaultMask.isValid())
+                safe->defaultAvatarMask = defaultMask;
+            safe->hasCustomBanner = hasBanCustom;
+            safe->hasCustomAvatar = hasAvCustom;
+            safe->bannerSolid = banIsSolid;
+            safe->avatarSolid = avIsSolid;
             safe->bannerStart = cBanS;
             safe->bannerEnd = cBanE;
             safe->avatarStart = cAvS;
             safe->avatarEnd = cAvE;
+            safe->avatarIconColour = cAvIcon;
+            if (safe->bannerFrames.size() > 1 || safe->avatarFrames.size() > 1)
+                safe->startTimerHz (15);
+            else
+                safe->stopTimer();
             safe->repaint();
         });
     }).detach();
