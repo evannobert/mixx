@@ -5,6 +5,7 @@
 #include "ui/QuickPick.h"
 #include "engine/ExternalDaw.h"
 #include "ui/BrowserComponent.h"
+#include "ui/VibezAnalytics.h"
 #include "ui/VibezLikesSync.h"
 
 #include "core/PluginDbFolder.h"
@@ -806,6 +807,15 @@ std::function<void()>& vibezCreateHandler()
     static std::function<void()> fn;
     return fn;
 }
+std::function<void()>& vibezSignInHandler()
+{
+    static std::function<void()> fn;
+    return fn;
+}
+bool isVibezFile (const juce::File& file)
+{
+    return file != juce::File() && file.isAChildOf (vibezlikes::rootFolder());
+}
 std::map<BrowserComponent*, juce::Component::SafePointer<juce::Component>>& browserHeaderTrailing()
 {
     static std::map<BrowserComponent*, juce::Component::SafePointer<juce::Component>> m;
@@ -817,8 +827,24 @@ std::map<BrowserComponent*, juce::Rectangle<int>>& browserLogoRects()
     return m;
 }
 
+bool requireVibezSignIn (const juce::File& file, BrowserComponent* browser, const juce::String& reason = {})
+{
+    if (! isVibezFile (file) || vibezapi::loadSession().signedIn)
+        return true;
+    juce::ignoreUnused (browser);
+    ui::postHint ({ reason.isNotEmpty() ? reason : tr ("Sign in to vibez.audio to drag, download, or purchase tracks."), {} }, 4000);
+    if (auto& fn = vibezSignInHandler())
+        fn();
+    return false;
+}
+
 void showVibezPurchasePrompt (const juce::File& file, juce::Component* parent = nullptr)
 {
+    auto* browser = dynamic_cast<BrowserComponent*> (parent);
+    if (browser == nullptr && parent != nullptr)
+        browser = parent->findParentComponentOfClass<BrowserComponent>();
+    if (! requireVibezSignIn (file, browser, tr ("Sign in to vibez.audio to purchase tracks.")))
+        return;
     vibezlikes::LicenseInfo info;
     vibezlikes::isFileLocked (file, &info);
     const auto stem = file.getFileNameWithoutExtension();
@@ -829,9 +855,6 @@ void showVibezPurchasePrompt (const juce::File& file, juce::Component* parent = 
     const auto artist = info.trackArtist.isNotEmpty() ? info.trackArtist : fallbackArtist;
     const auto url = info.url.isNotEmpty() ? info.url : juce::String ("https://vibez.audio");
    #if JUCE_WEB_BROWSER
-    auto* browser = dynamic_cast<BrowserComponent*> (parent);
-    if (browser == nullptr && parent != nullptr)
-        browser = parent->findParentComponentOfClass<BrowserComponent>();
     juce::Component::SafePointer<BrowserComponent> safeBrowser (browser);
     VibezPurchaseWindow::open (url, info.slug, title, artist, [safeBrowser] {
         // Re-sync purchased licenses when the purchase browser closes so newly bought tracks unlock automatically
@@ -1943,6 +1966,8 @@ public:
         if (n.file.existsAsFile())
         {
             dragStarted = true;
+            if (! requireVibezSignIn (n.file, &browser))
+                return;
             if (vibezlikes::isFileLocked (n.file))
             {
                 showVibezPurchasePrompt (n.file, &browser);
@@ -3358,6 +3383,8 @@ public:
         if (! dragging && isAudio (file) && e.getDistanceFromDragStart() > 5)
         {
             dragging = true;
+            if (! requireVibezSignIn (file, &browser))
+                return;
             if (vibezlikes::isFileLocked (file))
             {
                 showVibezPurchasePrompt (file, &browser);
@@ -3807,7 +3834,7 @@ public:
     };
     struct VibezHitItem
     {
-        enum class Kind { navPill, filterToggle, tagPill, backBtn, viewAllLib, viewAllGenres, createBtn, track, genreHero, genreTile, folder };
+        enum class Kind { navPill, filterToggle, tagPill, backBtn, viewAllLib, viewAllGenres, createBtn, signInBtn, track, genreHero, genreTile, folder };
         Kind kind = Kind::track;
         juce::Rectangle<int> bounds;
         juce::Rectangle<int> badgeBounds;
@@ -4186,8 +4213,17 @@ public:
             item.paletteStart = parseHex (entry["paletteStart"].toString());
             item.paletteEnd = parseHex (entry["paletteEnd"].toString());
         }
+        const bool signedIn = vibezapi::loadSession().signedIn;
         const auto entryType = entry.isObject() ? entry["type"].toString().toLowerCase() : juce::String();
-        if (purchasedNames.count (key) > 0 || entryType == "purchased")
+        if (! signedIn)
+        {
+            const bool needBuy = (entryType == "locked" || entryType == "purchased" || entryType == "own");
+            item.isLocked = needBuy;
+            item.isFreeDownload = ! needBuy;
+            item.licenseTitle = needBuy ? tr ("Sign in to Purchase") : tr ("Sign in to Download");
+            item.licenseTerms = tr ("Preview only. Sign in to vibez.audio to drag, download, or purchase tracks.");
+        }
+        else if (purchasedNames.count (key) > 0 || entryType == "purchased")
         {
             item.isPurchased = true;
             item.licenseTitle = entry.isObject() && entry["title"].toString().isNotEmpty()
@@ -4240,16 +4276,29 @@ public:
         const int viewH = homeFit ? rawViewH : juce::jmax (96, rawViewH - 11);
         const int padX = homeFit ? 8 : 12;
 
+        const bool signedIn = vibezapi::loadSession().signedIn;
         const auto vRoot = vibezlikes::rootFolder();
+        if (! signedIn)
+        {
+            vibezlikes::clearAccountCacheIfPresent();
+            if (vibezState.page == VibezPage::library
+                || (vibezState.page == VibezPage::detail && ! vibezState.detailDir.isAChildOf (vibezlikes::genresRootFolder())))
+            {
+                vibezState = { VibezPage::home, {}, {}, {}, {} };
+            }
+        }
         const auto purchasedDir = vRoot.getChildFile ("Purchased");
         std::set<juce::String> purchasedNames;
-        if (purchasedDir.isDirectory())
+        if (signedIn && purchasedDir.isDirectory())
             for (const auto& pe : juce::RangedDirectoryIterator (purchasedDir, true, "*", juce::File::findFiles))
                 purchasedNames.insert (pe.getFile().getFileName().toLowerCase());
         const auto licJson = juce::JSON::parse (vRoot.getChildFile (".licenses.json"));
 
-        // Pre-warm the public catalog in the background so genre clicks open fast!
-        vibezlikes::warmGenreCatalogAsync();
+        // Pre-warm the public catalog in the background so genre clicks open fast & stale/privated covers prune!
+        vibezlikes::warmGenreCatalogAsync ([safe = juce::Component::SafePointer<CoverShelf> (this)] {
+            if (safe != nullptr && safe->isVibezMode())
+                safe->rebuildVibezPage (false);
+        });
 
         const int secY = homeFit ? 3 : 6;
         const int cardsY = homeFit ? 25 : 32;
@@ -4475,12 +4524,77 @@ public:
                 curX += sqW + gapX;
             }
 
-            vibezSections.push_back ({ tr ("Genres you like"), tr ("Playlists based on tracks you like"), secStart, secY, curX - secStart - gapX });
+            vibezSections.push_back ({ signedIn ? tr ("Genres you like") : tr ("Explore genres"),
+                                       signedIn ? tr ("Playlists based on tracks you like") : tr ("Preview public tracks — sign in to drag or purchase"),
+                                       secStart, secY, curX - secStart - gapX });
             curX += homeFit ? 10 : 18;
         };
 
         if (vibezState.page == VibezPage::home)
         {
+            if (! signedIn)
+            {
+                const int totalCards = 6; // Sign in (1) + Explore genres (4) + Create (1)
+                const int secCount = 3;
+                int secExtra = 10;
+                gapX = 5;
+                const int fixedOverhead = padX * 2 + (totalCards - 1) * gapX + (secCount - 1) * secExtra;
+                const int fitW = (viewW - fixedOverhead) / totalCards;
+                const int maxWForHeight = juce::jmax (50, availH - 22);
+                sqW = juce::jlimit (48, maxWForHeight, fitW);
+                sqH = juce::jmin (availH, sqW + 25);
+
+                int rem = viewW - padX * 2 - totalCards * sqW - (totalCards - 1) * gapX - (secCount - 1) * secExtra;
+                if (rem > 0)
+                {
+                    const int addGap = rem / (totalCards - 1);
+                    gapX += addGap;
+                    rem -= addGap * (totalCards - 1);
+                }
+                if (rem > 0)
+                {
+                    const int addSec = rem / (secCount - 1);
+                    secExtra += addSec;
+                    rem -= addSec * (secCount - 1);
+                }
+                const int homeSecExtra = secExtra;
+                int trailingRem = juce::jmax (0, rem);
+
+                {
+                    const int secStart = curX;
+                    VibezHitItem signIn;
+                    signIn.kind = VibezHitItem::Kind::signInBtn;
+                    signIn.title = tr ("Sign in");
+                    signIn.subtitle = "vibez.audio";
+                    signIn.colour = juce::Colour (0xff00e5a0);
+                    signIn.iconCode = 0xea77;
+                    signIn.bounds = { curX, cardsY, sqW, sqH };
+                    vibezItems.push_back (std::move (signIn));
+                    curX += sqW;
+                    vibezSections.push_back ({ tr ("Sign in to vibez"), tr ("Drag, download & purchase"), secStart, secY, sqW });
+                    curX += homeSecExtra + (trailingRem > 0 ? (--trailingRem, 1) : 0);
+                }
+
+                addGenresYouLikeSection();
+                curX += (homeSecExtra - 10) + (trailingRem > 0 ? (--trailingRem, 1) : 0);
+
+                {
+                    const int flushX = juce::jmax (curX, viewW - padX - sqW);
+                    const int secStart = flushX;
+                    VibezHitItem create;
+                    create.kind = VibezHitItem::Kind::createBtn;
+                    create.title = tr ("Create");
+                    create.subtitle = tr ("Sign in");
+                    create.colour = juce::Colour (0xff00e5a0);
+                    create.iconCode = 0xe145;
+                    create.bounds = { flushX, cardsY, sqW, sqH };
+                    vibezItems.push_back (std::move (create));
+                    curX = flushX + sqW;
+                    vibezSections.push_back ({ tr ("Create"), tr ("Online"), secStart, secY, sqW });
+                }
+            }
+            else
+            {
             // --- 1. Your rotation: exact top 3 from your account rotation at vibez.audio (.vibez-recent.json -> .rotation.json) ---
             juce::Array<juce::File> rotFiles;
             std::set<juce::String> seenRot;
@@ -4629,6 +4743,7 @@ public:
                 vibezItems.push_back (std::move (create));
                 curX = flushX + sqW;
                 vibezSections.push_back ({ tr ("Create"), tr ("Online"), secStart, secY, sqW });
+            }
             }
         }
         else if (vibezState.page == VibezPage::explore)
@@ -5152,7 +5267,7 @@ public:
             if (it.file.existsAsFile())
             {
                 browser.fileSelected (it.file, true);
-                if (loadIntoChannel && browser.onLoadIntoChannel)
+                if (loadIntoChannel && browser.onLoadIntoChannel && requireVibezSignIn (it.file, &browser))
                     browser.onLoadIntoChannel (it.file);
             }
             repaint();
@@ -5196,7 +5311,7 @@ public:
         if (! c.isFolder && c.file.existsAsFile())
         {
             browser.fileSelected (c.file, true);
-            if (loadIntoChannel && browser.onLoadIntoChannel)
+            if (loadIntoChannel && browser.onLoadIntoChannel && requireVibezSignIn (c.file, &browser))
                 browser.onLoadIntoChannel (c.file);
         }
         repaint();
@@ -5212,6 +5327,8 @@ public:
                 const auto& it = vibezItems[(std::size_t) vibezSelectedIdx];
                 if (it.kind == VibezHitItem::Kind::track && it.file.existsAsFile())
                 {
+                    if (! requireVibezSignIn (it.file, &browser))
+                        return true;
                     if (! browser.onLoadIntoChannel || ! browser.onLoadIntoChannel (it.file))
                         browser.openFile (it.file);
                     return true;
@@ -5246,6 +5363,8 @@ public:
         }
         if (! c.isFolder && c.file.existsAsFile())
         {
+            if (! requireVibezSignIn (c.file, &browser))
+                return true;
             if (! browser.onLoadIntoChannel || ! browser.onLoadIntoChannel (c.file))
                 browser.openFile (c.file);
             return true;
@@ -5365,9 +5484,10 @@ public:
                 g.setFont (font (10.5f, true));
                 g.drawText (it.title, it.bounds, juce::Justification::centredRight);
             }
-            else if (it.kind == VibezHitItem::Kind::viewAllGenres || it.kind == VibezHitItem::Kind::createBtn)
+            else if (it.kind == VibezHitItem::Kind::viewAllGenres || it.kind == VibezHitItem::Kind::createBtn
+                     || it.kind == VibezHitItem::Kind::signInBtn)
             {
-                const bool isCreate = (it.kind == VibezHitItem::Kind::createBtn);
+                const bool isCreate = (it.kind == VibezHitItem::Kind::createBtn || it.kind == VibezHitItem::Kind::signInBtn);
                 const float pad = rf.getWidth() <= 76.0f ? 3.0f : 5.0f;
                 g.setColour (hov ? juce::Colour (0xff192c22) : juce::Colour (0xff111b16));
                 g.fillRect (rf);
@@ -6139,8 +6259,20 @@ public:
                 navigateVibez ({ VibezPage::library, {}, {}, {}, {} }, true);
                 return;
             }
+            if (it.kind == VibezHitItem::Kind::signInBtn)
+            {
+                if (auto& fn = vibezSignInHandler())
+                    fn();
+                return;
+            }
             if (it.kind == VibezHitItem::Kind::createBtn)
             {
+                if (! vibezapi::loadSession().signedIn)
+                {
+                    if (auto& fn = vibezSignInHandler())
+                        fn();
+                    return;
+                }
                 if (auto& fn = vibezCreateHandler())
                     fn();
                 return;
@@ -6186,11 +6318,15 @@ public:
                     browser.showFileMenu (it.file);
                     return;
                 }
-                if (it.file.existsAsFile() && (it.isLocked || vibezlikes::isFileLocked (it.file))
-                    && vibezBadgeAt (e.getPosition()) == idx)
+                if (it.file.existsAsFile() && vibezBadgeAt (e.getPosition()) == idx)
                 {
-                    showVibezPurchasePrompt (it.file, &browser);
-                    return;
+                    if (! requireVibezSignIn (it.file, &browser))
+                        return;
+                    if (it.isLocked || vibezlikes::isFileLocked (it.file))
+                    {
+                        showVibezPurchasePrompt (it.file, &browser);
+                        return;
+                    }
                 }
                 vibezDragCandidate = idx;
                 dragStart = e.getPosition();
@@ -6242,11 +6378,18 @@ public:
                 return;
             }
         }
-        if (c.file != juce::File() && (c.isLocked || vibezlikes::isFileLocked (c.file))
-            && badgeCardAt (e.getPosition()) == idx)
+        if (c.file != juce::File() && badgeCardAt (e.getPosition()) == idx)
         {
-            showVibezPurchasePrompt (c.file, &browser);
-            return;
+            if (isVibezFile (c.file) && ! vibezapi::loadSession().signedIn)
+            {
+                requireVibezSignIn (c.file, &browser);
+                return;
+            }
+            if (c.isLocked || vibezlikes::isFileLocked (c.file))
+            {
+                showVibezPurchasePrompt (c.file, &browser);
+                return;
+            }
         }
         dragCandidate = idx;
         dragStart = e.getPosition();
@@ -6266,6 +6409,8 @@ public:
             vibezDragCandidate = -1;
             if (it.kind == VibezHitItem::Kind::track && it.file.existsAsFile())
             {
+                if (! requireVibezSignIn (it.file, &browser))
+                    return;
                 if (it.isLocked || vibezlikes::isFileLocked (it.file))
                 {
                     showVibezPurchasePrompt (it.file, &browser);
@@ -6291,6 +6436,8 @@ public:
             }
             else if (! c.isFolder && c.file != juce::File())
             {
+                if (! requireVibezSignIn (c.file, &browser))
+                    return;
                 if (c.isLocked || vibezlikes::isFileLocked (c.file))
                 {
                     showVibezPurchasePrompt (c.file, &browser);
@@ -6313,6 +6460,8 @@ public:
             const auto& it = vibezItems[(std::size_t) idx];
             if (it.kind == VibezHitItem::Kind::track && it.file.existsAsFile())
             {
+                if (! requireVibezSignIn (it.file, &browser))
+                    return;
                 if (it.isLocked || vibezlikes::isFileLocked (it.file))
                     showVibezPurchasePrompt (it.file, &browser);
                 else
@@ -6327,7 +6476,11 @@ public:
         if (c.node != nullptr && c.node->kind == Kind::plugin && c.node->activate)
             c.node->activate();
         else if (! c.isFolder && c.file != juce::File())
+        {
+            if (! requireVibezSignIn (c.file, &browser))
+                return;
             browser.openFile (c.file);
+        }
     }
 
 private:
@@ -6349,7 +6502,10 @@ private:
     static juce::Image loadOrDownloadCover (const juce::File& file, const juce::String& coverUrl)
     {
         const auto cacheDir = vibezlikes::rootFolder().getChildFile (".covers");
-        const auto cachePng = cacheDir.getChildFile ("v2_" + juce::File::createLegalFileName (file.getFileNameWithoutExtension().toLowerCase()) + ".png");
+        const auto urlHash = coverUrl.trim().isNotEmpty()
+                                 ? ("_" + juce::String::toHexString ((juce::uint32) coverUrl.trim().hashCode()))
+                                 : juce::String();
+        const auto cachePng = cacheDir.getChildFile ("v3_" + juce::File::createLegalFileName (file.getFileNameWithoutExtension().toLowerCase()) + urlHash + ".png");
         if (cachePng.existsAsFile() && cachePng.getSize() > 0)
         {
             if (auto cached = juce::ImageFileFormat::loadFrom (cachePng); cached.isValid())
@@ -6370,7 +6526,7 @@ private:
                 auto opts = juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
                                 .withConnectionTimeoutMs (15000)
                                 .withStatusCode (&code);
-                if (auto stream = juce::URL (fullUrl).createInputStream (opts); stream != nullptr && code >= 200 && code < 300)
+                if (auto stream = juce::URL::createWithoutParsing (fullUrl).createInputStream (opts); stream != nullptr && code >= 200 && code < 300)
                 {
                     juce::MemoryBlock bytes;
                     stream->readIntoMemoryBlock (bytes, 24 * 1024 * 1024);
@@ -7917,20 +8073,28 @@ void BrowserComponent::rebuildTree()
     if (tab == starredTab)
     {
         // VIBEZ tab: Likes (your synced vibez likes/purchases) + Genres (live vibez.audio discovery)
+        const bool signedIn = vibezapi::loadSession().signedIn;
         const auto vRoot = vibezlikes::rootFolder();
         vRoot.createDirectory();
-        auto likesFolder = FileTree::makeFolder (vRoot, tr ("Likes"), juce::Colour (0xfff43f5e));
-        likesFolder->loaded = true;
-        for (const char* sub : { "All", "Purchased", "Tracks", "Playlists", "Albums", "EPs", "Collections", "Packs", "Kits" })
+        if (signedIn)
         {
-            const auto dir = vRoot.getChildFile (sub);
-            dir.createDirectory();
-            auto child = FileTree::makeFolder (dir, tr (sub), theme::colour::vibezAqua);
-            child->parent = likesFolder.get();
-            child->depth = 1;
-            likesFolder->children.push_back (std::move (child));
+            auto likesFolder = FileTree::makeFolder (vRoot, tr ("Likes"), juce::Colour (0xfff43f5e));
+            likesFolder->loaded = true;
+            for (const char* sub : { "All", "Purchased", "Tracks", "Playlists", "Albums", "EPs", "Collections", "Packs", "Kits" })
+            {
+                const auto dir = vRoot.getChildFile (sub);
+                dir.createDirectory();
+                auto child = FileTree::makeFolder (dir, tr (sub), theme::colour::vibezAqua);
+                child->parent = likesFolder.get();
+                child->depth = 1;
+                likesFolder->children.push_back (std::move (child));
+            }
+            top.push_back (std::move (likesFolder));
         }
-        top.push_back (std::move (likesFolder));
+        else
+        {
+            vibezlikes::clearAccountCacheIfPresent();
+        }
 
         const auto gRoot = vibezlikes::genresRootFolder();
         auto genresFolder = FileTree::makeFolder (gRoot, tr ("Genres"), juce::Colour (0xffa855f7));
@@ -8480,6 +8644,11 @@ void BrowserComponent::setOpenVibezCreateHandler (std::function<void()> fn)
     vibezCreateHandler() = std::move (fn);
 }
 
+void BrowserComponent::setOpenVibezSignInHandler (std::function<void()> fn)
+{
+    vibezSignInHandler() = std::move (fn);
+}
+
 void BrowserComponent::attachHeaderTrailing (BrowserComponent* browser, juce::Component* comp)
 {
     if (browser == nullptr || comp == nullptr)
@@ -8685,6 +8854,7 @@ void BrowserComponent::fileSelected (const juce::File& file, bool preview)
     {
         engine.previewFile (file);
         previewedFile = file;
+        vibezanalytics::recordPreviewPlay (file);
     }
 
     strip->show (file, preview);
@@ -8759,6 +8929,18 @@ void BrowserComponent::showFileMenu (const juce::File& file)
 
     if (isAudio (file))
     {
+        if (isVibezFile (file) && ! vibezapi::loadSession().signedIn)
+        {
+            menu.addItem (tr ("Listen / Preview"), [this, file] { fileSelected (file, true); });
+            menu.addItem (tr ("Sign in to vibez to drag, download, or purchase..."), [this] {
+                if (auto& fn = vibezSignInHandler())
+                    fn();
+                else
+                    showNote (tr ("Sign in to vibez.audio to drag, download, or purchase tracks."));
+            });
+            menu.showMenuAsync (juce::PopupMenu::Options().withMousePosition());
+            return;
+        }
         if (vibezlikes::isFileLocked (file))
         {
             menu.addItem (tr ("Purchase on vibez..."), [this, file] { showVibezPurchasePrompt (file, this); });
@@ -9254,10 +9436,18 @@ void BrowserComponent::runSearch (bool quiet)
                 }
             }
         };
-        scanVibezDir (vRoot.getChildFile ("Purchased"), true);
-        scanVibezDir (vRoot.getChildFile ("All"), false);
-        scanVibezDir (vibezlikes::genresRootFolder(), true);
-        scanVibezDir (vRoot, true);
+        if (vibezapi::loadSession().signedIn)
+        {
+            scanVibezDir (vRoot.getChildFile ("Purchased"), true);
+            scanVibezDir (vRoot.getChildFile ("All"), false);
+            scanVibezDir (vibezlikes::genresRootFolder(), true);
+            scanVibezDir (vRoot, true);
+        }
+        else
+        {
+            vibezlikes::clearAccountCacheIfPresent();
+            scanVibezDir (vibezlikes::genresRootFolder(), true);
+        }
 
         const juce::Array<juce::File> vScope { vRoot };
         const auto emptyMsg = found.isEmpty() ? tr ("Nothing found in vibez for \"{0}\".", { query }) : juce::String();
@@ -9644,7 +9834,7 @@ void BrowserComponent::step (int delta, bool load)
     if (file.existsAsFile())
         fileSelected (file, true);
 
-    if (load && file.existsAsFile() && onLoadIntoChannel)
+    if (load && file.existsAsFile() && onLoadIntoChannel && requireVibezSignIn (file, this))
         onLoadIntoChannel (file);
 }
 
@@ -9680,6 +9870,9 @@ void BrowserComponent::loadSelected()
             juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, tr ("Load SoundFont"), tr ("This file is not a SoundFont mixx can read."));
         return;
     }
+    if (! requireVibezSignIn (file, this))
+        return;
+
     if (! onLoadIntoChannel || ! onLoadIntoChannel (file))
         openFile (file);
 }
@@ -9768,6 +9961,9 @@ void BrowserComponent::newSampleChannel (const juce::File& file)
 
 void BrowserComponent::openFile (const juce::File& file)
 {
+    if (! requireVibezSignIn (file, this))
+        return;
+
     if (vibezlikes::isFileLocked (file))
     {
         showVibezPurchasePrompt (file, this);

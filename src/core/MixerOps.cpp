@@ -2,6 +2,7 @@
 #include "core/Effects.h"
 #include "core/ClipOps.h"
 #include "core/LegacyProjExport.h"
+#include "core/NoteEdit.h"
 #include "core/RackOps.h"
 #include "core/Transmitter.h"
 #include "core/SoundFont.h"
@@ -1222,60 +1223,88 @@ int deleteTracks (Song& song, std::vector<int> tracks, LinkedPlaylistTracks link
     if (tracks.empty())
         return 0;
 
-    const auto playlist = playlistTracksLinkedTo (song, tracks);
+    const auto linkedPlaylist = playlistTracksLinkedTo (song, tracks);
     std::vector<int> channels; // instrument tracks' channels + exclusive audio clip channels
     std::vector<int> candidatePatterns;
     std::vector<int> candidateAudioChannels;
 
-    const auto inPlaylist = [&playlist] (int t) {
-        return std::find (playlist.begin(), playlist.end(), t) != playlist.end();
+    const auto inTracks = [&tracks] (int m) {
+        return std::binary_search (tracks.begin(), tracks.end(), m);
     };
 
-    if (linked == LinkedPlaylistTracks::deleteToo && ! playlist.empty())
+    if (linked == LinkedPlaylistTracks::deleteToo)
     {
-        // Collect patterns and audio-clip channels used inside the deleted playlist track(s),
-        // then remove only the clips on those deleted track(s).
-        song.forEachClipList ([&] (std::vector<Clip>& clips) {
+        std::vector<int> rowsToRemove;
+        rowsToRemove.reserve (tracks.size());
+        for (const auto t : tracks)
+            rowsToRemove.push_back (t - 1);
+        std::sort (rowsToRemove.begin(), rowsToRemove.end());
+        rowsToRemove.erase (std::unique (rowsToRemove.begin(), rowsToRemove.end()), rowsToRemove.end());
+
+        std::vector<int> allDeletedRows = rowsToRemove;
+        allDeletedRows.insert (allDeletedRows.end(), linkedPlaylist.begin(), linkedPlaylist.end());
+        std::sort (allDeletedRows.begin(), allDeletedRows.end());
+        allDeletedRows.erase (std::unique (allDeletedRows.begin(), allDeletedRows.end()), allDeletedRows.end());
+
+        const auto inDeletedRows = [&allDeletedRows] (int r) {
+            return std::binary_search (allDeletedRows.begin(), allDeletedRows.end(), r);
+        };
+        const auto inRowsToRemove = [&rowsToRemove] (int r) {
+            return std::binary_search (rowsToRemove.begin(), rowsToRemove.end(), r);
+        };
+
+        // Collect patterns and audio-clip channels used inside all deleted rows before removing anything.
+        song.forEachClipList ([&] (const std::vector<Clip>& clips) {
             for (const auto& c : clips)
             {
-                if (! inPlaylist (c.track))
+                if (! inDeletedRows (c.track))
                     continue;
                 if (c.kind == ClipKind::pattern && c.pattern >= 0 && c.pattern < (int) song.patterns.size())
                     candidatePatterns.push_back (c.pattern);
                 else if (c.kind == ClipKind::audio && c.channel >= 0 && c.channel < (int) song.channels.size())
                     candidateAudioChannels.push_back (c.channel);
             }
-            clips.erase (std::remove_if (clips.begin(), clips.end(),
-                                         [&inPlaylist] (const Clip& c) { return inPlaylist (c.track); }),
-                         clips.end());
         });
         std::sort (candidatePatterns.begin(), candidatePatterns.end());
         candidatePatterns.erase (std::unique (candidatePatterns.begin(), candidatePatterns.end()), candidatePatterns.end());
         std::sort (candidateAudioChannels.begin(), candidateAudioChannels.end());
         candidateAudioChannels.erase (std::unique (candidateAudioChannels.begin(), candidateAudioChannels.end()), candidateAudioChannels.end());
-    }
 
-    for (const auto i : playlist)
-    {
-        auto& pt = song.playlistTracks[(std::size_t) i];
-        if (linked == LinkedPlaylistTracks::deleteToo && pt.mode == PlaylistTrackMode::instrument && pt.channel >= 0
-            && pt.channel < (int) song.channels.size())
-            channels.push_back (pt.channel);
-        if (linked == LinkedPlaylistTracks::deleteToo) // FL resets the track: "Track N", unassigned
+        for (const auto row : allDeletedRows)
         {
-            pt.name.clear();
-            pt.colour = 0;
-            pt.icon = 0;
+            if (row >= 0 && row < (int) song.playlistTracks.size())
+            {
+                const auto& pt = song.playlistTracks[(std::size_t) row];
+                if (pt.mode == PlaylistTrackMode::instrument && pt.channel >= 0 && pt.channel < (int) song.channels.size())
+                    channels.push_back (pt.channel);
+            }
         }
-        pt.mode = PlaylistTrackMode::unassigned; // (FL "Unlink": the track keeps its name)
-        pt.mixerTrack = -1;
-        pt.channel = -1;
-    }
 
-    // Any audio-clip channel from the deleted track(s) that is NOT used on any other track gets deleted too;
-    // any audio-clip channel still used on another track stays untouched.
-    if (linked == LinkedPlaylistTracks::deleteToo)
-    {
+        // Legacy non-paired linked tracks: clear clips and reset metadata in place before paired rows shift.
+        for (const auto row : linkedPlaylist)
+        {
+            if (inRowsToRemove (row))
+                continue;
+            song.forEachClipList ([row] (std::vector<Clip>& clips) {
+                clips.erase (std::remove_if (clips.begin(), clips.end(), [row] (const Clip& c) { return c.track == row; }), clips.end());
+            });
+            if (row >= 0 && row < (int) song.playlistTracks.size())
+            {
+                auto& pt = song.playlistTracks[(std::size_t) row];
+                pt.name.clear();
+                pt.colour = 0;
+                pt.icon = 0;
+                pt.mode = PlaylistTrackMode::unassigned;
+                pt.mixerTrack = -1;
+                pt.channel = -1;
+            }
+        }
+
+        // Remove the paired Playlist rows in lockstep with Mixer inserts (from highest index down).
+        for (auto it = rowsToRemove.rbegin(); it != rowsToRemove.rend(); ++it)
+            noteedit::removeTrack (song, *it);
+
+        // Any audio-clip channel from the deleted track(s) that is NOT used on any other track gets deleted too.
         for (int ac : candidateAudioChannels)
         {
             bool usedElsewhere = false;
@@ -1287,6 +1316,36 @@ int deleteTracks (Song& song, std::vector<int> tracks, LinkedPlaylistTracks link
             if (! usedElsewhere)
                 channels.push_back (ac);
         }
+
+        // Also delete any channel directly routed to a deleted mixer insert unless it still appears in surviving content.
+        for (int ch = 0; ch < (int) song.channels.size(); ++ch)
+        {
+            if (! inTracks (song.channels[(std::size_t) ch].mixerTrack))
+                continue;
+            bool used = false;
+            for (const auto& spt : song.playlistTracks)
+                if (spt.mode == PlaylistTrackMode::instrument && spt.channel == ch)
+                { used = true; break; }
+            if (! used)
+            {
+                song.forEachClipList ([&] (const std::vector<Clip>& clips) {
+                    if (used) return;
+                    for (const auto& c : clips)
+                    {
+                        if (c.kind == ClipKind::audio && c.channel == ch)
+                        { used = true; break; }
+                        if (c.kind == ClipKind::pattern && c.pattern >= 0 && c.pattern < (int) song.patterns.size())
+                            for (const auto& n : song.patterns[(std::size_t) c.pattern].notes)
+                                if (n.channel == ch)
+                                { used = true; break; }
+                        if (used) break;
+                    }
+                });
+            }
+            if (! used)
+                channels.push_back (ch);
+        }
+
         std::sort (channels.begin(), channels.end());
         channels.erase (std::unique (channels.begin(), channels.end()), channels.end());
 
@@ -1332,6 +1391,18 @@ int deleteTracks (Song& song, std::vector<int> tracks, LinkedPlaylistTracks link
         }
         for (auto it = patternsToDelete.rbegin(); it != patternsToDelete.rend(); ++it)
             song.removePattern (*it);
+    }
+    else
+    {
+        for (const auto i : linkedPlaylist)
+        {
+            if (i < 0 || i >= (int) song.playlistTracks.size())
+                continue;
+            auto& pt = song.playlistTracks[(std::size_t) i];
+            pt.mode = PlaylistTrackMode::unassigned; // (FL "Unlink": the track keeps its name)
+            pt.mixerTrack = -1;
+            pt.channel = -1;
+        }
     }
 
     int deleted = 0;

@@ -2271,24 +2271,30 @@ public:
   injectStyle();
   document.addEventListener('DOMContentLoaded', injectStyle);
 
-  // 2. Keep embedded view focused on Create
+  // 2. Keep embedded view focused on Create (never settle for Home or Profile!)
   let landedOnCreate = false;
+  let ensureTries = 0;
+  let lastEnsureClick = 0;
   function ensureCreateTab() {
     try {
       if (landedOnCreate) return;
-      if (document.querySelector('.new-creation-page, .edit-track-page, .edit-playlist-page, .version-history-page, .playlist-hero, [data-open-playlist], [data-playlist-reorder-row]')) {
+      ensureTries++;
+      if (document.querySelector('.new-creation-page, .edit-track-page, .edit-playlist-page, .version-history-page, .create-card-grid, .post-uploads')) {
         landedOnCreate = true;
+        return;
+      }
+      const now = Date.now();
+      if (now - lastEnsureClick < 650) return;
+      const btn = document.querySelector('button[data-tab="New"]');
+      if (btn) {
+        lastEnsureClick = now;
+        btn.click();
         return;
       }
       const p = window.location.pathname || '/';
-      if (p === '/' || p === '/home' || p === '/feed') {
+      if (p !== '/create' && !p.startsWith('/create')) {
+        lastEnsureClick = now;
         window.location.replace(mixxCreateUrl);
-        return;
-      }
-      const btn = document.querySelector('button[data-tab="New"]');
-      if (btn) {
-        btn.click();
-        landedOnCreate = true;
       }
     } catch (_) {}
   }
@@ -2296,7 +2302,11 @@ public:
   window.addEventListener('DOMContentLoaded', injectStyle);
   window.addEventListener('load', function() {
     injectStyle();
-    setTimeout(ensureCreateTab, 400);
+    ensureCreateTab();
+    const timer = setInterval(function() {
+      ensureCreateTab();
+      if (landedOnCreate || ensureTries > 40) clearInterval(timer);
+    }, 200);
   });
   // 4. Frosted loading overlay for rendering WAV, packaging stems, and uploading/saving
   window.__mixxLoading = {
@@ -3035,6 +3045,12 @@ public:
             web->setBounds (getLocalBounds());
     }
 
+    void openCreateTab()
+    {
+        if (web != nullptr)
+            web->evaluateJavascript ("(function(){ var b=document.querySelector('button[data-tab=\"New\"]'); if(b) b.click(); else if(!document.querySelector('.new-creation-page, .create-card-grid')) window.location.href=" + juce::JSON::toString (juce::var (vibezapi::apiUrl ("/create")), false) + "; })();");
+    }
+
 private:
     void injectFileIntoWebInputAsync (const juce::File& file, const juce::String& key,
                                       const juce::StringArray& inputIds, const juce::String& mimeType,
@@ -3749,6 +3765,13 @@ public:
         clearContentComponent();
         setVisible (false);
     }
+    void openCreateTab()
+    {
+       #if JUCE_WEB_BROWSER
+        if (auto* p = dynamic_cast<VibezCreateWebPanel*> (getContentComponent()))
+            p->openCreateTab();
+       #endif
+    }
     static void closeAndClearActive()
     {
         if (auto* w = activeWindowPtr())
@@ -3930,26 +3953,47 @@ public:
       trackMeta.checked = true;
       return Promise.resolve();
     }
-    const url = mixxApiBase + '/api/mixx/tracks/' + encodeURIComponent(slug);
-    const headers = {};
-    if (mixxBearerToken) headers['Authorization'] = 'Bearer ' + mixxBearerToken;
-    return fetch(url, { headers }).then((r) => r.ok ? r.json() : null).then((tr) => {
-      trackMeta.checked = true;
-      if (!tr || typeof tr !== 'object') return;
-      const str = (k) => (tr[k] !== undefined && tr[k] !== null) ? String(tr[k]).trim() : '';
-      trackMeta.authUserId = str('auth_user_id');
-      trackMeta.artistHandle = str('artist_handle') || str('handle') || str('username');
-      if (str('artist_name')) trackMeta.artistName = str('artist_name');
-      if (str('title')) trackMeta.title = str('title');
-      let forSale = Boolean(tr.for_sale === true);
-      if (forSale && Array.isArray(tr.track_licenses) && tr.track_licenses.length > 0) {
-        const anyEnabled = tr.track_licenses.some((lic) => lic && (typeof lic.enabled !== 'boolean' || lic.enabled));
-        if (!anyEnabled) forSale = false;
+    const qUrl = 'https://firestore.googleapis.com/v1/projects/vibez-73/databases/(default)/documents:runQuery';
+    const body = JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: 'tracks' }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'slug' },
+            op: 'EQUAL',
+            value: { stringValue: slug }
+          }
+        },
+        limit: 1
       }
-      trackMeta.forSale = forSale;
-    }).catch(() => {
-      trackMeta.checked = true;
     });
+    const fStr = (f, k) => (f && f[k] && (f[k].stringValue || f[k].integerValue || f[k].doubleValue))
+                            ? String(f[k].stringValue || f[k].integerValue || f[k].doubleValue).trim() : '';
+    const fBool = (f, k) => Boolean(f && f[k] && f[k].booleanValue === true);
+    return fetch(qUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body })
+      .then((r) => r.ok ? r.json() : null)
+      .then((rows) => {
+        trackMeta.checked = true;
+        if (!Array.isArray(rows) || !rows.length || !rows[0].document || !rows[0].document.fields) return;
+        const f = rows[0].document.fields;
+        trackMeta.authUserId = fStr(f, 'auth_user_id');
+        trackMeta.artistHandle = fStr(f, 'artist_handle') || fStr(f, 'handle') || fStr(f, 'username');
+        if (fStr(f, 'artist_name')) trackMeta.artistName = fStr(f, 'artist_name');
+        if (fStr(f, 'title')) trackMeta.title = fStr(f, 'title');
+        let forSale = fBool(f, 'for_sale');
+        const licArr = f.track_licenses && f.track_licenses.arrayValue && Array.isArray(f.track_licenses.arrayValue.values)
+                         ? f.track_licenses.arrayValue.values : null;
+        if (forSale && licArr && licArr.length > 0) {
+          const anyEnabled = licArr.some((item) => {
+            const lf = item && item.mapValue && item.mapValue.fields ? item.mapValue.fields : null;
+            return lf && (!lf.enabled || lf.enabled.booleanValue !== false);
+          });
+          if (!anyEnabled) forSale = false;
+        }
+        trackMeta.forSale = forSale;
+      }).catch(() => {
+        trackMeta.checked = true;
+      });
   }
 
   function clickDelegateButton(attrs) {
@@ -4022,6 +4066,8 @@ public:
     }, true);
 
     let tries = 0;
+    let addTriggerCount = 0;
+    let lastAddTriggerAt = 0;
     const timer = setInterval(() => {
       tries++;
       injectStyle();
@@ -4039,40 +4085,47 @@ public:
         switchToCartTab();
       }
 
-      if (!trackMeta.checked && tries < 40) return;
-
-      hideLoader();
+      if (!trackMeta.checked && tries < 24) return;
 
       if (trackMeta.forSale === false) {
+        hideLoader();
         renderNotForSaleCard();
         clearInterval(timer);
         return;
       }
 
-      // Track is for sale (or unknown): wait briefly for vibez catalog to hydrate, then open Select License dialog
       const slug = (mixxTarget && mixxTarget.slug) ? String(mixxTarget.slug).trim() : '';
       if (!slug) {
+        hideLoader();
         clearInterval(timer);
         return;
       }
-      if (!licenseModalOpened && tries >= 4) {
-        clickDelegateButton({ 'data-add-to-cart': slug });
-        const dialog = document.getElementById('info-sheet');
-        const toastEl = document.getElementById('toast');
-        const toastTxt = toastEl ? (toastEl.textContent || '').toLowerCase() : '';
-        if (toastTxt.includes('not currently for sale') || toastTxt.includes('no licenses enabled')) {
-          trackMeta.forSale = false;
-          renderNotForSaleCard();
-          clearInterval(timer);
-          return;
-        }
-        if (dialog && dialog.open) {
-          licenseModalOpened = true;
-          clearInterval(timer);
-          return;
-        }
+
+      const dialog = document.getElementById('info-sheet');
+      const toastEl = document.getElementById('toast');
+      const toastTxt = toastEl ? (toastEl.textContent || '').toLowerCase() : '';
+      if (toastTxt.includes('not currently for sale') || toastTxt.includes('no licenses enabled')) {
+        trackMeta.forSale = false;
+        hideLoader();
+        renderNotForSaleCard();
+        clearInterval(timer);
+        return;
       }
-      if (tries > 50) {
+      if (dialog && dialog.open) {
+        licenseModalOpened = true;
+        hideLoader();
+        clearInterval(timer);
+        return;
+      }
+
+      const now = Date.now();
+      if (!licenseModalOpened && tries >= 5 && addTriggerCount < 4 && (now - lastAddTriggerAt) >= 900) {
+        lastAddTriggerAt = now;
+        addTriggerCount++;
+        clickDelegateButton({ 'data-add-to-cart': slug });
+      }
+      if (tries > 30) {
+        hideLoader();
         clearInterval(timer);
       }
     }, 150);
@@ -4112,6 +4165,12 @@ public:
     {
         if (web != nullptr)
             web->setBounds (getLocalBounds());
+    }
+
+    void openCreateTab()
+    {
+        if (web != nullptr)
+            web->evaluateJavascript ("(function(){ var b=document.querySelector('button[data-tab=\"New\"]'); if(b) b.click(); else if(!document.querySelector('.new-creation-page, .create-card-grid')) window.location.href=" + juce::JSON::toString (juce::var (vibezapi::apiUrl ("/create")), false) + "; })();");
     }
 
 private:

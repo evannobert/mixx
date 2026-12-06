@@ -81,6 +81,7 @@ public:
     // The Sample browser window opens / closes from here (the main window sets it): View › Sample browser.
     std::function<void()> onToggleSampleBrowser;
     static void setOpenVibezCreateHandler (std::function<void()> fn);
+    static void setOpenVibezSignInHandler (std::function<void()> fn);
     static void attachHeaderTrailing (BrowserComponent* browser, juce::Component* comp);
     // The Sample browser window's content: a drag container holding a Browser of role `samples`; `wire` connects
     // its callbacks like the main Browser's. The window keeps its bounds and open state in the view file.

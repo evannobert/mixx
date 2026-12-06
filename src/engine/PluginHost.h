@@ -147,7 +147,7 @@ public:
     void setFlWrapperVelocity (bool on) noexcept override { flVelocity.store (on, std::memory_order_relaxed); }
     void transportStopped() noexcept override;
     void panic() noexcept override;
-    void transportReset() noexcept override { panic(); }
+    void transportReset() noexcept override;
     void render (float* left, float* right, int n, float gainLeft, float gainRight) noexcept override;
     void setParameter (int index, float value) noexcept override;
     float parameterValue (int index) const noexcept override;

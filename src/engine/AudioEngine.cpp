@@ -925,6 +925,9 @@ AudioEngine::~AudioEngine()
     }
     previewAlive->store (false); // (round 190aq: a preview still being prepared ends without touching the engine)
     previewJobs.stop();
+    stretchAlive->store (false);
+    ++stretchSerial;
+    stretchJobs.stop();
     stopTimer();
     rackExchange.dispose = nullptr; // (from here the racks are freed at once)
     rackDisposer.flush();
@@ -5064,6 +5067,56 @@ void AudioEngine::publishSong()
 
     const loadtrace::Scope buildTiming ("rack_build");
     auto factories = rackFactories();
+    struct PendingStretch
+    {
+        bool isSpan = false;
+        std::string path;
+        std::string variant;
+        std::shared_ptr<const SampleData> span;
+        double ratio = 1.0;
+        StretchMethod method = StretchMethod::general;
+        double semitones = 0.0;
+        StretchMap map;
+        StretchOptions options;
+    };
+    std::vector<PendingStretch> pendingStretches;
+    if (prefetcher != nullptr)
+    {
+        factories.stretchedSamples = [this, &pendingStretches] (const std::string& path, double ratio, StretchMethod method, double semitones,
+                                                                const StretchMap& map, const StretchOptions& options) {
+            const loadtrace::Scope timing ("rack_stretch");
+            if (auto cached = samples.findCachedStretched (juce::String::fromUTF8 (path.c_str()), ratio, method, semitones, map, options))
+                return cached;
+            PendingStretch req;
+            req.isSpan = false;
+            req.path = path;
+            req.ratio = ratio;
+            req.method = method;
+            req.semitones = semitones;
+            req.map = map;
+            req.options = options;
+            pendingStretches.push_back (std::move (req));
+            return std::shared_ptr<const SampleData> {};
+        };
+        factories.stretchedSpans = [this, &pendingStretches] (const std::string& path, const std::string& variant,
+                                                              const std::shared_ptr<const SampleData>& span, double ratio, StretchMethod method,
+                                                              double semitones, const StretchOptions& options) {
+            const loadtrace::Scope timing ("rack_stretch");
+            if (auto cached = samples.findCachedStretchedSpan (juce::String::fromUTF8 (path.c_str()), variant, ratio, method, semitones, options))
+                return cached;
+            PendingStretch req;
+            req.isSpan = true;
+            req.path = path;
+            req.variant = variant;
+            req.span = span;
+            req.ratio = ratio;
+            req.method = method;
+            req.semitones = semitones;
+            req.options = options;
+            pendingStretches.push_back (std::move (req));
+            return std::shared_ptr<const SampleData> {};
+        };
+    }
     // the song's own rack (not the offline clip render, which shares rackFactories()) tells the UI a plugin is being created
     factories.pluginInstruments = [this] (const PluginRef& ref, double sr) {
         if (duringPluginCreation)
@@ -5136,7 +5189,44 @@ void AudioEngine::publishSong()
     lastPublishedShape.song.mixer = played.mixer;
     // the tempo too (round 149): a channel that plays a time-stretched copy is kept when its stretch and the tempo
     // did not change; without it every edit rebuilt them (sample reloaded and stretch looked up, ~0.5 s on Thief)
-    lastPublishedShape.song.bpm = song.bpm;
+    lastPublishedShape.song.bpm = pendingStretches.empty() ? song.bpm : -1.0;
+    if (! pendingStretches.empty())
+    {
+        if (juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown())
+        {
+            stretchDeferredForDrag = true;
+            ++stretchSerial;
+        }
+        else
+        {
+            stretchDeferredForDrag = false;
+            const auto serial = ++stretchSerial;
+            stretchJobs.post ([this, alive = stretchAlive, serial, jobs = std::move (pendingStretches)] {
+                bool anyReady = false;
+                for (const auto& j : jobs)
+                {
+                    if (! *alive || stretchSerial.load (std::memory_order_relaxed) != serial)
+                        return;
+                    auto res = j.isSpan
+                                   ? samples.loadStretchedSpan (juce::String::fromUTF8 (j.path.c_str()), j.variant, j.span, j.ratio, j.method,
+                                                                j.semitones, j.options)
+                                   : samples.loadStretched (juce::String::fromUTF8 (j.path.c_str()), j.ratio, j.method, j.semitones, j.map,
+                                                            j.options);
+                    if (res != nullptr)
+                        anyReady = true;
+                }
+                if (anyReady && *alive && stretchSerial.load (std::memory_order_relaxed) == serial)
+                    juce::MessageManager::callAsync ([this, alive, serial] {
+                        if (*alive && stretchSerial.load (std::memory_order_relaxed) == serial)
+                            publishSong();
+                    });
+            });
+        }
+    }
+    else
+    {
+        stretchDeferredForDrag = false;
+    }
     lastPublishedShape.instruments = state->instruments;
     lastPublishedShape.serial = state->serial; // (round 168s: the renderer moves held notes only along this chain)
     lastPublishedShape.effects = state->effects;
@@ -5896,6 +5986,11 @@ void AudioEngine::timerCallback()
     rackExchange.collectGarbage();
     if (levelsPending && ! juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown())
         flushLevels(); // a level drag ended: the full snapshot catches up (round 171c)
+    if (stretchDeferredForDrag && ! juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown())
+    {
+        stretchDeferredForDrag = false;
+        publishSong();
+    }
 
     // Plugins are prepared at a fixed rate; if the device changed rate, recreate them.
     // A plugin whose latency changed (preset change, lookahead) requests a new PDC plan.

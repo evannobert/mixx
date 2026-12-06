@@ -2102,31 +2102,94 @@ Song makeBounceSong (const Song& song, int track)
 
 int applyBounce (Song& song, int track, const std::string& samplePath, std::int64_t length)
 {
-    if (track <= 0 || track >= (int) song.mixer.size() || (int) song.mixer.size() >= maxMixerTracks)
+    if (track <= 0 || track >= (int) song.mixer.size())
         return -1;
+
+    const auto pairFree = [&song, track] (int candLane) {
+        const int ins = candLane + 1;
+        if (ins <= 0 || ins >= maxMixerTracks || ins == track)
+            return false;
+
+        bool clipOnLane = false;
+        song.forEachClipList ([&] (const std::vector<Clip>& clips) {
+            clipOnLane = clipOnLane || std::any_of (clips.begin(), clips.end(), [candLane] (const Clip& cl) { return cl.track == candLane; });
+        });
+        if (clipOnLane)
+            return false;
+
+        if (ins < (int) song.mixer.size())
+        {
+            if (song.session.reservedForOther (true, ins))
+                return false;
+            if (std::any_of (song.channels.begin(), song.channels.end(), [ins] (const ChannelDef& ch) { return ch.mixerTrack == ins; }))
+                return false;
+            if (std::any_of (song.playlistTracks.begin(), song.playlistTracks.end(), [ins] (const PlaylistTrack& pt) { return pt.mixerTrack == ins; }))
+                return false;
+            for (int from = 0; from < (int) song.mixer.size(); ++from)
+                if (from != ins)
+                    for (const auto& s : song.mixer[(std::size_t) from].sends)
+                        if (s.target == ins)
+                            return false;
+
+            const auto& m = song.mixer[(std::size_t) ins];
+            const MixerTrack plain;
+            const bool isDefaultName = m.name.empty() || m.name == "Insert " + std::to_string (ins);
+            if (! isDefaultName || ! m.effects.empty() || m.volume != plain.volume || m.pan != plain.pan || m.muted || m.solo
+                || ! m.toMaster || m.masterLevel != plain.masterLevel || m.stereo != plain.stereo || m.invertPhase || m.swapChannels
+                || ! m.sends.empty() || ! (m.eq == plain.eq) || m.latencyMs != plain.latencyMs || m.outputChannel != plain.outputChannel
+                || m.inputChannel >= 0)
+                return false;
+        }
+        return true;
+    };
+
+    int lane = -1;
+    for (int cand = track; cand + 1 < maxMixerTracks; ++cand)
+        if (pairFree (cand))
+        {
+            lane = cand;
+            break;
+        }
+    if (lane < 0)
+        for (int cand = 0; cand < track; ++cand)
+            if (pairFree (cand))
+            {
+                lane = cand;
+                break;
+            }
+    if (lane < 0)
+        return -1;
+
+    const int newTrack = lane + 1;
+    while ((int) song.mixer.size() <= newTrack)
+    {
+        MixerTrack added;
+        added.name = "Insert " + std::to_string (song.mixer.size());
+        song.mixer.push_back (std::move (added));
+    }
 
     auto& original = song.mixer[(std::size_t) track];
     MixerTrack copy;
     copy.name = original.name + " (audio)";
+    copy.colour = original.colour;
     copy.toMaster = original.toMaster;
     copy.masterLevel = original.masterLevel;
     copy.sends = original.sends;
+    copy.outputChannel = original.outputChannel;
+    copy.outputMode = original.outputMode;
     original.muted = true;
-    song.mixer.push_back (copy);
-    const auto newTrack = (int) song.mixer.size() - 1;
+    song.mixer[(std::size_t) newTrack] = std::move (copy);
 
     ChannelDef c;
-    c.name = copy.name;
+    c.name = song.mixer[(std::size_t) newTrack].name;
+    if (song.mixer[(std::size_t) newTrack].colour != 0)
+        c.colour = song.mixer[(std::size_t) newTrack].colour;
     c.instrument = InstrumentKind::audioClip;
     c.sampler.declickMode = audioClipDeclickMode; // mixx's AudioTrack.fst
     c.samplePath = samplePath;
     c.mixerTrack = newTrack;
     c.volume = audioClipUnityVolume; // the render plays at the level of what it replaces (1.0 was +5.18 dB, round 186b)
     song.channels.push_back (c);
-
-    int lane = 0;
-    for (const auto& clip : song.playlist)
-        lane = std::max (lane, clip.track + 1);
 
     Clip clip;
     clip.kind = ClipKind::audio;

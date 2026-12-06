@@ -1109,21 +1109,25 @@ Song bounceRenderSong (const Song& song, const BouncePlan& plan)
 namespace
 {
 // an insert nothing uses (no channel, Playlist track or send into it, no effects, its default name); 0 = none
-int unusedInsert (const Song& song)
+int unusedInsert (const Song& song, int preferred = 0)
 {
-    for (int t = 1; t < (int) song.mixer.size(); ++t)
-    {
+    const auto freeAt = [&song] (int t) {
         const auto& m = song.mixer[(std::size_t) t];
         if (! m.effects.empty() || ! (m.name.empty() || m.name == "Insert " + std::to_string (t)) || m.inputChannel >= 0)
-            continue;
+            return false;
         if (std::any_of (song.channels.begin(), song.channels.end(), [t] (const ChannelDef& c) { return c.mixerTrack == t; })
             || std::any_of (song.playlistTracks.begin(), song.playlistTracks.end(), [t] (const PlaylistTrack& p) { return p.mixerTrack == t; })
             || std::any_of (song.mixer.begin(), song.mixer.end(), [t] (const MixerTrack& o) {
                    return std::any_of (o.sends.begin(), o.sends.end(), [t] (const MixerSend& x) { return x.target == t; });
                }))
-            continue;
-        return t;
-    }
+            return false;
+        return true;
+    };
+    if (preferred > 0 && preferred < (int) song.mixer.size() && freeAt (preferred))
+        return preferred;
+    for (int t = 1; t < (int) song.mixer.size(); ++t)
+        if (freeAt (t))
+            return t;
     return 0;
 }
 } // namespace
@@ -1151,7 +1155,7 @@ int applyBounceToNewTrack (Song& song, const BouncePlan& plan, const std::string
     // (they are in the audio). No free insert: the Master, at unity.
     ch.mixerTrack = 0;
     if (plan.insert > 0 && plan.insert < (int) song.mixer.size())
-        if (const auto t = unusedInsert (song); t > 0)
+        if (const auto t = unusedInsert (song, below + 1); t > 0)
         {
             const auto& from = song.mixer[(std::size_t) plan.insert];
             auto& to = song.mixer[(std::size_t) t];

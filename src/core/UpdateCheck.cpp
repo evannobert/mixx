@@ -564,9 +564,15 @@ int assetFor (Flavour f, const std::vector<Asset>& assets)
         case Flavour::store:
         case Flavour::unknown: return -1;
     }
-    for (int i = 0; i < (int) assets.size(); ++i)
-        if (endsWith (assets[(std::size_t) i].name, suffix) && lower (assets[(std::size_t) i].name).rfind ("lynx", 0) == 0)
-            return i;
+    for (const char* prefix : { "mixx", "lynx" })
+        for (int i = 0; i < (int) assets.size(); ++i)
+            if (endsWith (assets[(std::size_t) i].name, suffix) && lower (assets[(std::size_t) i].name).rfind (prefix, 0) == 0)
+                return i;
+    if (f == Flavour::macos)
+        for (const char* altSuffix : { "-macos.zip", "-mac.zip" })
+            for (int i = 0; i < (int) assets.size(); ++i)
+                if (endsWith (assets[(std::size_t) i].name, altSuffix) && lower (assets[(std::size_t) i].name).rfind ("mixx", 0) == 0)
+                    return i;
     return -1;
 }
 

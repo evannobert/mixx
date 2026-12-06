@@ -946,12 +946,13 @@ std::unique_ptr<const RackState> RackState::build (Song song,
                             && previous->song.channels[p].sampler.reverse == channel.sampler.reverse
                             && precompute::needed (previous->song.channels[p].sampler)))
                     && (! channel.sampler.keepPitch
-                        || (previous->song.channels[p].sampler.stretchBeats == channel.sampler.stretchBeats
-                            && previous->song.channels[p].sampler.stretchMethod == channel.sampler.stretchMethod
-                            && previous->song.channels[p].sampler.stretchPitch == channel.sampler.stretchPitch
-                            && previous->song.channels[p].sampler.warp == channel.sampler.warp
-                            && previous->song.channels[p].sampler.warpModes == channel.sampler.warpModes
-                            && previous->song.bpm == song.bpm))))
+                        || ((previous->song.channels[p].sampler.stretchBeats <= 0.0f && channel.sampler.stretchBeats <= 0.0f)
+                            || (previous->song.channels[p].sampler.stretchBeats == channel.sampler.stretchBeats
+                                && previous->song.channels[p].sampler.stretchMethod == channel.sampler.stretchMethod
+                                && previous->song.channels[p].sampler.stretchPitch == channel.sampler.stretchPitch
+                                && previous->song.channels[p].sampler.warp == channel.sampler.warp
+                                && previous->song.channels[p].sampler.warpModes == channel.sampler.warpModes
+                                && previous->song.bpm == song.bpm)))))
             && (kind != InstrumentKind::plugin
                 || (previous->song.channels[p].plugin.id == channel.plugin.id && previous->sampleRate == sampleRate
                     && samePluginProcessing (previous->song.channels[p].plugin, channel.plugin) && ! rebuilds (factories, channel.plugin)

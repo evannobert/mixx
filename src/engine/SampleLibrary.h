@@ -31,6 +31,10 @@ public:
     std::shared_ptr<const SampleData> loadStretched (const juce::String& path, double ratio, StretchMethod method = StretchMethod::general,
                                                     double semitones = 0.0, // semitones: Beats only (core/TimeStretch)
                                                     const StretchMap& map = {}, const StretchOptions& options = {});
+    // Memory-cache-only lookup for stretched copies (zero disk I/O or DSP).
+    std::shared_ptr<const SampleData> findCachedStretched (const juce::String& path, double ratio, StretchMethod method = StretchMethod::general,
+                                                          double semitones = 0.0, const StretchMap& map = {},
+                                                          const StretchOptions& options = {});
 
     // A channel's precomputed span (its region after its precomputed effects and Trim, core/SamplePrecompute.h) stretched
     // by `ratio` (core/TimeStretch timeStretchSpan), cached in memory by (path, variantKey, ratio, method): FL stretches
@@ -39,6 +43,9 @@ public:
                                                         const std::shared_ptr<const SampleData>& span, double ratio,
                                                         StretchMethod method = StretchMethod::general, double semitones = 0.0,
                                                         const StretchOptions& options = {});
+    std::shared_ptr<const SampleData> findCachedStretchedSpan (const juce::String& path, const std::string& variantKey,
+                                                              double ratio, StretchMethod method = StretchMethod::general,
+                                                              double semitones = 0.0, const StretchOptions& options = {});
 
     // Above this, audio goes to a memory-mapped disk cache instead of staying entirely
     // in RAM ("disk streaming"). The cache is reused across sessions.

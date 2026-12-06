@@ -1441,6 +1441,10 @@ private:
     // outlives it, and its destructor writes what is still queued
     SerialJobs fileJobs;
     SerialJobs previewJobs; // round 190aq: "Preview in time" reads tempos and stretches here
+    SerialJobs stretchJobs;
+    std::atomic<std::uint64_t> stretchSerial { 0 };
+    std::shared_ptr<std::atomic<bool>> stretchAlive = std::make_shared<std::atomic<bool>> (true);
+    bool stretchDeferredForDrag = false;
     struct DeviceStateSaver;
     std::unique_ptr<DeviceStateSaver> deviceStateSaver;
 

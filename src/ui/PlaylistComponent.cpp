@@ -20,6 +20,7 @@
 #include "ui/ImageReadback.h"
 #include "ui/TextCache.h"
 #include "ui/PlaylistComponent.h"
+#include "ui/VibezAnalytics.h"
 #include "ui/GeneratorPresetMenu.h"
 #include "core/PaintTemplate.h"
 #include "core/ChainPresets.h"
@@ -8953,7 +8954,10 @@ void PlaylistComponent::dropOnTrackHeaderAs (const juce::StringArray& files, int
                     s.playlist[i].flFadeFlags |= newClipFadeFlags();
         });
         if (done)
+        {
             tracks.push_back (track);
+            recordVibezPlaylistInsert (file);
+        }
         else if (how != trackmodes::HeaderDrop::audioClips)
             failed = true;
         ++track; // (FL: each further file on the next track)
@@ -9851,6 +9855,8 @@ juce::PopupMenu PlaylistComponent::buildTrackMenu (int track)
                     linkedMixer = pt.mixerTrack;
                 }
             }
+            if (linkedMixer <= 0 && track >= 0 && track + 1 < (int) s.mixer.size())
+                linkedMixer = track + 1;
             s.forEachClipList ([&] (const std::vector<Clip>& clips) {
                 for (const auto& c : clips)
                 {
@@ -14094,6 +14100,7 @@ void PlaylistComponent::filesDropped (const juce::StringArray& files, int x, int
 
                     });
                     engine.setSelectedChannel (ch);
+                    recordVibezPlaylistInsert (audio);
                     engine.sendLiveNote (ch, 60, 0.8f, true);
                     juce::Timer::callAfterDelay (120, [safe = juce::Component::SafePointer<PlaylistComponent> (this), ch] {
                         if (safe != nullptr)
@@ -14145,6 +14152,7 @@ void PlaylistComponent::filesDropped (const juce::StringArray& files, int x, int
         }
         else if (addAudioClip (engine, file, start, track, false, simpleHeaders)) // (Simple: a loop keeps time)
         {
+            recordVibezPlaylistInsert (file);
             ++track; // multiple files: one below the other
             ++added;
         }
@@ -14157,6 +14165,29 @@ void PlaylistComponent::filesDropped (const juce::StringArray& files, int x, int
         repaint();
     else if (failedName.isNotEmpty())
         ui::postHint ({ tr ("Could not load audio file: {0}", { failedName }), {} }, 4000);
+}
+
+void PlaylistComponent::recordVibezPlaylistInsert (const juce::File& file)
+{
+    const auto path = file.getFullPathName().toStdString();
+    auto stillPresent = [safe = juce::Component::SafePointer<PlaylistComponent> (this), path] () -> bool {
+        if (safe == nullptr)
+            return false;
+        const auto& s = safe->engine.getSong();
+        for (int ch = 0; ch < (int) s.channels.size(); ++ch)
+        {
+            const auto& c = s.channels[(std::size_t) ch];
+            if (c.samplePath != path)
+                continue;
+            if (c.instrument != InstrumentKind::audioClip)
+                return true;
+            for (const auto& clip : s.playlist)
+                if (clip.kind == ClipKind::audio && clip.channel == ch)
+                    return true;
+        }
+        return false;
+    };
+    vibezanalytics::recordPlaylistInsert (file, juce::String::fromUTF8 (engine.getSong().projectId.c_str()), std::move (stillPresent));
 }
 
 void PlaylistComponent::addAudioClipAtPlayhead (const juce::File& file)
@@ -14174,7 +14205,8 @@ void PlaylistComponent::addAudioClipAtPlayhead (const juce::File& file)
         if (! busy)
             break;
     }
-    addAudioClip (engine, file, start, track, true);
+    if (addAudioClip (engine, file, start, track, true))
+        recordVibezPlaylistInsert (file);
 }
 
 void PlaylistComponent::glideBy (double ticks, double pixels, bool immediate)

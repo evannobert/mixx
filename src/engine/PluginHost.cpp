@@ -658,6 +658,7 @@ void PluginInstrument::transportStopped() noexcept
 void PluginInstrument::panic() noexcept
 {
     releaseHeldKeys();
+    releasedAtZero = true;
     for (int ch = 1; ch <= 16; ++ch)
     {
         queueMidi (juce::MidiMessage::controllerEvent (ch, 64, 0));  // Sustain Pedal Off
@@ -665,6 +666,17 @@ void PluginInstrument::panic() noexcept
         queueMidi (juce::MidiMessage::controllerEvent (ch, 120, 0)); // All Sound Off
     }
     if (options.resetOnFlush) // mixx's "Reset plugin when mixx resets": cleared before the next block
+        resetPending.store (true, std::memory_order_relaxed);
+}
+
+void PluginInstrument::transportReset() noexcept
+{
+    // Release held keys without blasting CC 120 (All Sound Off) / CC 123 (All Notes Off) at sample 0:
+    // synths like u-he Zebralette3 and Roland ZENOLOGY silence the entire sample-0 frame on CC 120/123,
+    // killing bar-1 Note Ons that arrive in the exact same block.
+    releaseHeldKeys();
+    releasedAtZero = true;
+    if (options.resetOnFlush)
         resetPending.store (true, std::memory_order_relaxed);
 }
 

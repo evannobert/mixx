@@ -599,17 +599,46 @@ void writeStretchedLater (const juce::File& file, std::shared_ptr<const SampleDa
 {
     cacheWriter().addJob ([file, data = std::move (data)] { writeStretched (file, *data); });
 }
+
+juce::String stretchedCacheKey (const juce::String& path, double ratio, StretchMethod method, double semitones,
+                                const StretchMap& map, const StretchOptions& options)
+{
+    if (method != StretchMethod::beats)
+        semitones = 0.0; // (only Beats renders a transposition offline)
+    // 10 significant digits: ratios within 0.1 % of 1 are resampled to the exact length, so 4 decimals were too coarse
+    return path + "|" + juce::String (ratio, 10) + "|" + juce::String ((int) method)
+           + (semitones != 0.0 ? "|st" + juce::String (semitones, 6) : juce::String()) + stretchMapKey (map)
+           + juce::String (stretchOptionsKey (options, method)); // (round 190fm: empty for the defaults)
+}
+
+juce::String stretchedSpanCacheKey (const juce::String& path, const std::string& variantKey, double ratio,
+                                    StretchMethod method, double semitones, const StretchOptions& options)
+{
+    if (method != StretchMethod::beats)
+        semitones = 0.0;
+    return path + "|span|" + juce::String::fromUTF8 (variantKey.c_str()) + "|" + juce::String (ratio, 10) + "|"
+           + juce::String ((int) method) + (semitones != 0.0 ? "|st" + juce::String (semitones, 6) : juce::String())
+           + juce::String (stretchOptionsKey (options, method));
+}
 } // namespace
+
+std::shared_ptr<const SampleData> SampleLibrary::findCachedStretched (const juce::String& path, double ratio, StretchMethod method,
+                                                                      double semitones, const StretchMap& map, const StretchOptions& options)
+{
+    const auto key = stretchedCacheKey (path, ratio, method, semitones, map, options);
+    auto& shared = sharedCache();
+    const std::scoped_lock l (shared.stretchLock);
+    if (auto it = shared.stretched.find (key); it != shared.stretched.end())
+        return it->second;
+    return nullptr;
+}
 
 std::shared_ptr<const SampleData> SampleLibrary::loadStretched (const juce::String& path, double ratio, StretchMethod method, double semitones,
                                                                const StretchMap& map, const StretchOptions& options)
 {
     if (method != StretchMethod::beats)
         semitones = 0.0; // (only Beats renders a transposition offline)
-    // 10 significant digits: ratios within 0.1 % of 1 are resampled to the exact length, so 4 decimals were too coarse
-    const auto key = path + "|" + juce::String (ratio, 10) + "|" + juce::String ((int) method)
-                     + (semitones != 0.0 ? "|st" + juce::String (semitones, 6) : juce::String()) + stretchMapKey (map)
-                     + juce::String (stretchOptionsKey (options, method)); // (round 190fm: empty for the defaults)
+    const auto key = stretchedCacheKey (path, ratio, method, semitones, map, options);
     auto& shared = sharedCache();
 
     {
@@ -655,6 +684,18 @@ std::shared_ptr<const SampleData> SampleLibrary::loadStretched (const juce::Stri
     return stretched;
 }
 
+std::shared_ptr<const SampleData> SampleLibrary::findCachedStretchedSpan (const juce::String& path, const std::string& variantKey,
+                                                                          double ratio, StretchMethod method, double semitones,
+                                                                          const StretchOptions& options)
+{
+    const auto key = stretchedSpanCacheKey (path, variantKey, ratio, method, semitones, options);
+    auto& shared = sharedCache();
+    const std::scoped_lock l (shared.stretchLock);
+    if (auto it = shared.stretched.find (key); it != shared.stretched.end())
+        return it->second;
+    return nullptr;
+}
+
 std::shared_ptr<const SampleData> SampleLibrary::loadStretchedSpan (const juce::String& path, const std::string& variantKey,
                                                                    const std::shared_ptr<const SampleData>& span, double ratio,
                                                                    StretchMethod method, double semitones, const StretchOptions& options)
@@ -663,9 +704,7 @@ std::shared_ptr<const SampleData> SampleLibrary::loadStretchedSpan (const juce::
         return nullptr;
     if (method != StretchMethod::beats)
         semitones = 0.0;
-    const auto key = path + "|span|" + juce::String::fromUTF8 (variantKey.c_str()) + "|" + juce::String (ratio, 10) + "|"
-                     + juce::String ((int) method) + (semitones != 0.0 ? "|st" + juce::String (semitones, 6) : juce::String())
-                     + juce::String (stretchOptionsKey (options, method));
+    const auto key = stretchedSpanCacheKey (path, variantKey, ratio, method, semitones, options);
     auto& shared = sharedCache();
     {
         const std::scoped_lock l (shared.stretchLock);

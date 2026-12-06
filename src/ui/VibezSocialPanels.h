@@ -1717,4 +1717,203 @@ private:
     }
 };
 
+// =================================================================================================
+// Embedded HTML side panel for live vibez.audio Notifications (/notifications) and Messages (/inbox)
+// =================================================================================================
+class VibezWebSidePanel final : public juce::Component
+{
+public:
+    std::function<void()> onClose;
+
+    VibezWebSidePanel (const juce::String& panelTitle, const juce::String& routePath, const juce::String& tabName)
+        : title (panelTitle), route (routePath), dataTab (tabName)
+    {
+        refreshBtn.setTooltip ("Reload");
+        browserBtn.setTooltip ("Open on vibez.audio");
+        closeBtn.setTooltip ("Close");
+        addAndMakeVisible (refreshBtn);
+        addAndMakeVisible (browserBtn);
+        addAndMakeVisible (closeBtn);
+
+        refreshBtn.onClick = [this] { refreshNow(); };
+        browserBtn.onClick = [this] {
+            juce::URL (vibezapi::apiUrl (route)).launchInDefaultBrowser();
+        };
+        closeBtn.onClick = [this] {
+            if (onClose)
+                onClose();
+        };
+
+       #if JUCE_WEB_BROWSER
+        const auto targetUrlJson = juce::JSON::toString (juce::var (vibezapi::apiUrl (route)), false);
+        const auto routeJson = juce::JSON::toString (juce::var (route), false);
+        const auto tabJson = juce::JSON::toString (juce::var (dataTab), false);
+        const auto userScript = R"JS(
+(function() {
+  const mixxTargetUrl = )JS" + targetUrlJson + R"JS(;
+  const mixxRoute = )JS" + routeJson + R"JS(;
+  const mixxTab = )JS" + tabJson + R"JS(;
+  const css = `
+    #app-header, #audio-progress-bar, #desktop-player, #mobile-mini-player, #mobile-tabbar, .mobile-tabbar {
+      display: none !important;
+    }
+    html, body {
+      margin: 0 !important;
+      padding: 0 !important;
+      overflow: hidden !important;
+      height: 100% !important;
+    }
+    main.workbench, section.device {
+      display: block !important;
+      grid-template-columns: 1fr !important;
+      grid-template-rows: 1fr !important;
+      width: 100vw !important;
+      max-width: 100vw !important;
+      height: 100vh !important;
+      min-height: 100vh !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      border: 0 !important;
+      box-shadow: none !important;
+    }
+    #screen {
+      grid-column: 1 / -1 !important;
+      grid-row: 1 / -1 !important;
+      width: 100% !important;
+      max-width: 100% !important;
+      height: 100vh !important;
+      margin: 0 !important;
+      padding: 12px 14px 24px 14px !important;
+      box-sizing: border-box !important;
+      overflow-y: auto !important;
+    }
+  `;
+  function injectStyle() {
+    if (document.getElementById('__mixx-side-css')) return;
+    const s = document.createElement('style');
+    s.id = '__mixx-side-css';
+    s.textContent = css;
+    (document.head || document.documentElement).appendChild(s);
+  }
+  injectStyle();
+  document.addEventListener('DOMContentLoaded', injectStyle);
+
+  let clicks = 0;
+  let lastTry = 0;
+  function ensureTab() {
+    try {
+      injectStyle();
+      const p = window.location.pathname || '/';
+      if (p === mixxRoute || p.startsWith(mixxRoute + '/'))
+        return true;
+      const now = Date.now();
+      if (now - lastTry < 500) return false;
+      const btn = document.querySelector('button[data-tab="' + mixxTab + '"]');
+      if (btn) {
+        lastTry = now;
+        btn.click();
+        clicks++;
+        return clicks >= 2;
+      }
+      if (p === '/' || p === '/home' || p === '/feed') {
+        lastTry = now;
+        window.location.replace(mixxTargetUrl);
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  window.addEventListener('load', function() {
+    injectStyle();
+    let tries = 0;
+    const timer = setInterval(function() {
+      tries++;
+      if (ensureTab() || tries > 25)
+        clearInterval(timer);
+    }, 200);
+  });
+})();
+)JS";
+        auto opts = juce::WebBrowserComponent::Options {}
+                        .withKeepPageLoadedWhenBrowserIsHidden()
+                        .withUserScript (userScript);
+        web = std::make_unique<SideWebView> (opts);
+        addAndMakeVisible (*web);
+        web->goToURL (vibezapi::apiUrl (route));
+       #else
+        addAndMakeVisible (fallbackLabel);
+        fallbackLabel.setText ("Web view unavailable. Use Browser button to open vibez.audio.", juce::dontSendNotification);
+        fallbackLabel.setJustificationType (juce::Justification::centred);
+        fallbackLabel.setColour (juce::Label::textColourId, vibezsocial::inkDark());
+       #endif
+    }
+
+    void refreshNow()
+    {
+       #if JUCE_WEB_BROWSER
+        if (web != nullptr)
+        {
+            web->evaluateJavascript (
+                "(function(){ var b=document.querySelector('button[data-tab=\"" + dataTab + "\"]'); "
+                "if(b) b.click(); else window.location.href="
+                + juce::JSON::toString (juce::var (vibezapi::apiUrl (route)), false) + "; })();");
+        }
+       #endif
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (vibezsocial::bgMint());
+        g.setColour (vibezsocial::borderCol());
+        g.fillRect (0, 34, getWidth(), 1);
+        g.fillRect (0, 0, 1, getHeight());
+
+        const auto iconRect = juce::Rectangle<float> (12.0f, 8.0f, 18.0f, 18.0f);
+        icons::drawGoogle (g, dataTab == "Notifications" ? 0xe7f4 : 0xe0b7, iconRect, vibezsocial::inkDark());
+        g.setColour (vibezsocial::inkDark());
+        g.setFont (juce::Font (juce::FontOptions (15.0f, juce::Font::bold)));
+        g.drawText (title, 36, 0, juce::jmax (60, getWidth() - 140), 34, juce::Justification::centredLeft, true);
+    }
+
+    void resized() override
+    {
+        auto b = getLocalBounds();
+        auto hdr = b.removeFromTop (35);
+        hdr.removeFromRight (8);
+        closeBtn.setBounds (hdr.removeFromRight (28).reduced (2, 4));
+        browserBtn.setBounds (hdr.removeFromRight (28).reduced (2, 4));
+        refreshBtn.setBounds (hdr.removeFromRight (28).reduced (2, 4));
+       #if JUCE_WEB_BROWSER
+        if (web != nullptr)
+            web->setBounds (b.withTrimmedLeft (1));
+       #else
+        fallbackLabel.setBounds (b.reduced (16));
+       #endif
+    }
+
+private:
+   #if JUCE_WEB_BROWSER
+    class SideWebView final : public juce::WebBrowserComponent
+    {
+    public:
+        using juce::WebBrowserComponent::WebBrowserComponent;
+        void newWindowAttemptingToLoad (const juce::String& url) override
+        {
+            if (url.contains ("vibez.audio"))
+                goToURL (url);
+            else if (url.startsWith ("http://") || url.startsWith ("https://"))
+                juce::URL (url).launchInDefaultBrowser();
+        }
+    };
+    std::unique_ptr<SideWebView> web;
+   #else
+    juce::Label fallbackLabel;
+   #endif
+
+    juce::String title, route, dataTab;
+    vibezsocial::GoogleBtn refreshBtn { 0xe5d5, "" };
+    vibezsocial::GoogleBtn browserBtn { 0xe89e, "" };
+    vibezsocial::GoogleBtn closeBtn { 0xe5cd, "" };
+};
+
 } // namespace mixx

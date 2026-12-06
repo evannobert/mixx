@@ -103,9 +103,12 @@ inline bool isDeletedOrRemovedFields (const juce::var& f)
 inline bool isPublicTrackFields (const juce::var& f)
 {
     if (isDeletedOrRemovedFields (f)) return false;
-    if (fieldBool (f, "is_private")) return false;
+    if (fieldBool (f, "is_private") || fieldBool (f, "private")
+        || fieldBool (f, "unlisted") || fieldBool (f, "is_unlisted"))
+        return false;
     const auto vis = fieldStr (f, "visibility").toLowerCase().trim();
-    if (vis == "private" || vis == "unlisted") return false;
+    if (vis.isNotEmpty() && vis != "public")
+        return false;
     return true;
 }
 
@@ -141,11 +144,15 @@ struct LicenseInfo
     bool freeDownload = false;
     bool own = false;
     bool locked = false;
+    bool monetizeStreams = false;
+    bool hasMonetizeFlag = false;
     juce::String title;
     juce::String terms;
     juce::String coverUrl;
     juce::String genre;
     juce::String slug;
+    juce::String docId;
+    juce::String authUserId;
     juce::String url;
     juce::String trackTitle;
     juce::String trackArtist;
@@ -187,6 +194,15 @@ inline LicenseInfo lookupLicense (const juce::File& file)
         out.coverUrl = entry["coverUrl"].toString().trim();
         out.genre = entry["genre"].toString().trim();
         out.slug = entry["slug"].toString().trim();
+        out.docId = entry["docId"].toString().trim();
+        if (out.docId.isEmpty())
+            out.docId = out.slug;
+        out.authUserId = entry["authUserId"].toString().trim();
+        if (entry.hasProperty ("monetizeStreams"))
+        {
+            out.hasMonetizeFlag = true;
+            out.monetizeStreams = (bool) entry["monetizeStreams"];
+        }
         out.url = entry["url"].toString().trim();
         out.trackTitle = entry["trackTitle"].toString().trim();
         out.trackArtist = entry["trackArtist"].toString().trim();
@@ -210,6 +226,87 @@ inline LicenseInfo lookupLicense (const juce::File& file)
         out.freeDownload = true;
     }
     return out;
+}
+
+inline void clearAccountCache()
+{
+    const auto base = rootFolder();
+    for (const char* sub : { "All", "Purchased", "Tracks", "Playlists", "Albums", "EPs", "Collections", "Packs", "Kits" })
+    {
+        const auto dir = base.getChildFile (sub);
+        if (! dir.isDirectory())
+            continue;
+        for (const auto& entry : juce::RangedDirectoryIterator (dir, false, "*", juce::File::findFilesAndDirectories))
+        {
+            const auto child = entry.getFile();
+            if (child.isDirectory())
+                child.deleteRecursively();
+            else
+                child.deleteFile();
+        }
+    }
+
+    for (const char* dotFile : { ".rotation.json", ".vibez-recent.json" })
+    {
+        const auto df = base.getChildFile (dotFile);
+        if (df.existsAsFile())
+            df.deleteFile();
+    }
+
+    std::set<juce::String> genreFiles;
+    const auto gRoot = base.getChildFile ("Genres");
+    if (gRoot.isDirectory())
+        for (const auto& e : juce::RangedDirectoryIterator (gRoot, true, "*", juce::File::findFiles))
+            genreFiles.insert (e.getFile().getFileName().toLowerCase());
+
+    const auto licFile = base.getChildFile (".licenses.json");
+    if (licFile.existsAsFile())
+    {
+        auto licVar = juce::JSON::parse (licFile);
+        if (auto* licObj = licVar.getDynamicObject())
+        {
+            bool changed = false;
+            std::vector<juce::Identifier> toRemove;
+            const auto& props = licObj->getProperties();
+            for (int i = 0; i < props.size(); ++i)
+            {
+                const auto keyId = props.getName (i);
+                const auto keyLower = keyId.toString().toLowerCase();
+                const auto val = props.getValueAt (i);
+                const auto typeStr = val.isObject() ? val["type"].toString().toLowerCase() : juce::String();
+                if (genreFiles.count (keyLower) == 0 || typeStr == "own" || typeStr == "purchased")
+                    toRemove.push_back (keyId);
+            }
+            for (const auto& k : toRemove)
+            {
+                licObj->removeProperty (k);
+                changed = true;
+            }
+            if (changed)
+                licFile.replaceWithText (juce::JSON::toString (licVar, false));
+        }
+    }
+}
+
+inline void clearAccountCacheIfPresent()
+{
+    const auto base = rootFolder();
+    bool hasAccountData = base.getChildFile (".rotation.json").existsAsFile()
+                          || base.getChildFile (".vibez-recent.json").existsAsFile();
+    if (! hasAccountData)
+    {
+        for (const char* sub : { "All", "Purchased", "Tracks", "Playlists", "Albums", "EPs", "Collections", "Packs", "Kits" })
+        {
+            const auto dir = base.getChildFile (sub);
+            if (dir.isDirectory() && dir.getNumberOfChildFiles (juce::File::findFilesAndDirectories) > 0)
+            {
+                hasAccountData = true;
+                break;
+            }
+        }
+    }
+    if (hasAccountData)
+        clearAccountCache();
 }
 
 inline bool isFileLocked (const juce::File& file, LicenseInfo* outInfo = nullptr)
@@ -266,7 +363,7 @@ inline bool downloadIfMissing (const juce::String& urlStr, const juce::File& des
     auto opts = juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
                     .withConnectionTimeoutMs (20000)
                     .withStatusCode (&code);
-    auto stream = juce::URL (fullUrl).createInputStream (opts);
+    auto stream = juce::URL::createWithoutParsing (fullUrl).createInputStream (opts);
     if (stream == nullptr || code < 200 || code >= 300)
         return false;
     juce::MemoryBlock bytes;
@@ -481,10 +578,11 @@ inline void syncAsync (std::function<void()> onDone)
 
         struct TrackData
         {
-            juce::String slug, title, authUserId, displayName, legacyHandle, audioUrl, stemsUrl, stemsName, coverUrl, paletteStart, paletteEnd, genre, bpm, musicalKey;
+            juce::String slug, docId, title, authUserId, displayName, legacyHandle, audioUrl, stemsUrl, stemsName, coverUrl, paletteStart, paletteEnd, genre, bpm, musicalKey;
             juce::StringArray tags;
             bool isPrivate = false;
             bool freeDownload = false;
+            bool monetizeStreams = false;
             bool isOwnTrack = false;
             bool bought = false;
             bool boughtWithStems = false;
@@ -502,6 +600,9 @@ inline void syncAsync (std::function<void()> onDone)
                     continue;
                 TrackData td;
                 td.slug = slug;
+                td.docId = fieldStr (f, "id").trim();
+                if (td.docId.isEmpty())
+                    td.docId = slug;
                 td.title = fieldStr (f, "title").isNotEmpty() ? fieldStr (f, "title") : slug;
                 td.authUserId = fieldStr (f, "auth_user_id").trim();
                 const auto artistName = fieldStr (f, "artist_name").trim();
@@ -539,6 +640,7 @@ inline void syncAsync (std::function<void()> onDone)
                 td.paletteStart = fieldStr (f, "palette_start").trim();
                 td.paletteEnd = fieldStr (f, "palette_end").trim();
                 td.freeDownload = fieldBool (f, "free_download") || fieldBool (f, "allow_downloads");
+                td.monetizeStreams = fieldBool (f, "monetize_streams");
                 if (pit != purchased.end())
                 {
                     td.bought = pit->second.bought;
@@ -633,6 +735,10 @@ inline void syncAsync (std::function<void()> onDone)
                 if (! tagArr.isEmpty()) info->setProperty ("tags", juce::var (tagArr));
             }
             if (td.slug.isNotEmpty()) info->setProperty ("slug", td.slug);
+            const auto docId = td.docId.isNotEmpty() ? td.docId : td.slug;
+            if (docId.isNotEmpty()) info->setProperty ("docId", docId);
+            if (td.authUserId.isNotEmpty()) info->setProperty ("authUserId", td.authUserId);
+            info->setProperty ("monetizeStreams", td.monetizeStreams);
             info->setProperty ("url", buildTrackUrl (td.legacyHandle, td.slug));
             licenseMetaObj->setProperty (fileName.toLowerCase(), juce::var (info));
         };
@@ -1025,61 +1131,138 @@ inline juce::File genresRootFolder()
 
 struct PublicTrackSummary
 {
-    juce::String slug, title, artist, artistHandle, authUserId, genre, bpm, musicalKey, audioUrl, coverUrl, paletteStart, paletteEnd;
+    juce::String slug, docId, title, artist, artistHandle, authUserId, genre, bpm, musicalKey, audioUrl, coverUrl, paletteStart, paletteEnd;
     juce::StringArray tags;
     int score = 0;
     bool freeDownload = false;
+    bool monetizeStreams = false;
 };
 
-inline juce::Result fetchPublicTracks (vibezapi::Session& s, std::vector<PublicTrackSummary>& out)
+inline PublicTrackSummary parseTrackFields (const juce::var& f, const juce::String& docName = {})
 {
-    juce::var parsed;
-    if (auto r = vibezapi::getApi (vibezapi::apiUrl ("/api/mixx/catalog/tracks"), vibezapi::bearerToken (s), parsed); r.failed())
-        return r;
-
-    auto* arr = parsed.isArray() ? parsed.getArray() : parsed["tracks"].getArray();
-    if (arr != nullptr)
+    PublicTrackSummary pt;
+    pt.slug = fieldStr (f, "slug");
+    if (pt.slug.isEmpty()) pt.slug = fieldStr (f, "id");
+    if (pt.slug.isEmpty() && docName.isNotEmpty())
+        pt.slug = docName.fromLastOccurrenceOf ("/", false, false);
+    if (docName.isNotEmpty())
+        pt.docId = docName.fromLastOccurrenceOf ("/", false, false).trim();
+    if (pt.docId.isEmpty())
+        pt.docId = fieldStr (f, "id").trim();
+    if (pt.docId.isEmpty())
+        pt.docId = pt.slug;
+    pt.title = fieldStr (f, "title");
+    if (pt.title.isEmpty()) pt.title = pt.slug;
+    pt.authUserId = fieldStr (f, "auth_user_id").trim();
     {
-        for (const auto& f : *arr)
+        auto h = fieldStr (f, "artist_handle").trim();
+        if (h.isEmpty()) h = fieldStr (f, "handle").trim();
+        if (h.isEmpty()) h = fieldStr (f, "username").trim();
+        pt.artistHandle = h.startsWithChar ('@') ? h.substring (1).trim() : h;
+    }
+    pt.artist = fieldStr (f, "artist_name").trim();
+    if (pt.artist.isEmpty()) pt.artist = pt.artistHandle;
+    pt.genre = fieldStr (f, "genre").trim();
+    if (pt.genre.isEmpty()) pt.genre = fieldStr (f, "music_genre").trim();
+    pt.bpm = fieldStr (f, "bpm").trim();
+    pt.musicalKey = fieldStr (f, "musical_key").trim();
+    if (pt.musicalKey.isEmpty()) pt.musicalKey = fieldStr (f, "key").trim();
+    pt.audioUrl = fieldStr (f, "preview_url");
+    if (pt.audioUrl.isEmpty()) pt.audioUrl = fieldStr (f, "audio_url");
+    if (pt.audioUrl.isEmpty()) pt.audioUrl = fieldStr (f, "mp3_url");
+    pt.coverUrl = fieldStr (f, "cover_url");
+    if (pt.coverUrl.isEmpty()) pt.coverUrl = fieldStr (f, "cover_art_url");
+    if (pt.coverUrl.isEmpty()) pt.coverUrl = fieldStr (f, "cover");
+    pt.paletteStart = fieldStr (f, "palette_start").trim();
+    pt.paletteEnd = fieldStr (f, "palette_end").trim();
+    pt.freeDownload = fieldBool (f, "free_download") || fieldBool (f, "allow_downloads");
+    pt.monetizeStreams = fieldBool (f, "monetize_streams");
+    const int plays = fieldStr (f, "plays").getIntValue()
+                    + fieldStr (f, "play_count").getIntValue()
+                    + fieldStr (f, "plays_count").getIntValue();
+    const int likes = fieldStr (f, "likes").getIntValue() + fieldStr (f, "likes_count").getIntValue();
+    pt.score = plays + likes * 4;
+    if (auto* ta = f["tags"].getArray())
+    {
+        for (const auto& tv : *ta)
+            if (auto sVal = tv.toString().trim(); sVal.isNotEmpty())
+                pt.tags.add (sVal.toLowerCase());
+    }
+    else if (f["tags"].isObject() && f["tags"]["arrayValue"].isObject())
+    {
+        if (auto* va = f["tags"]["arrayValue"]["values"].getArray())
+            for (const auto& item : *va)
+                if (auto sVal = item["stringValue"].toString().trim(); sVal.isNotEmpty())
+                    pt.tags.add (sVal.toLowerCase());
+    }
+    return pt;
+}
+
+inline juce::Result fetchPublicTracks (vibezapi::Session& s, std::vector<PublicTrackSummary>& out,
+                                       std::map<juce::String, bool>* liveVisibilityBySlug = nullptr)
+{
+    bool gotApiJson = false;
+    if (s.secret.isNotEmpty())
+    {
+        juce::var parsed;
+        if (vibezapi::getApi (vibezapi::apiUrl ("/api/mixx/catalog/tracks"), vibezapi::bearerToken (s), parsed).wasOk()
+            && (parsed.isArray() || (parsed.isObject() && parsed["tracks"].isArray())))
         {
-            if (! f.isObject() || ! isPublicTrackFields (f))
-                continue;
-            PublicTrackSummary pt;
-            pt.slug = fieldStr (f, "slug");
-            if (pt.slug.isEmpty()) pt.slug = fieldStr (f, "id");
-            pt.title = fieldStr (f, "title");
-            if (pt.title.isEmpty()) pt.title = pt.slug;
-            pt.authUserId = fieldStr (f, "auth_user_id").trim();
+            gotApiJson = true;
+            auto* arr = parsed.isArray() ? parsed.getArray() : parsed["tracks"].getArray();
+            if (arr != nullptr)
             {
-                auto h = fieldStr (f, "artist_handle").trim();
-                if (h.isEmpty()) h = fieldStr (f, "handle").trim();
-                if (h.isEmpty()) h = fieldStr (f, "username").trim();
-                pt.artistHandle = h.startsWithChar ('@') ? h.substring (1).trim() : h;
+                for (const auto& f : *arr)
+                {
+                    if (! f.isObject())
+                        continue;
+                    auto pt = parseTrackFields (f);
+                    const bool pub = isPublicTrackFields (f);
+                    if (liveVisibilityBySlug != nullptr && pt.slug.isNotEmpty())
+                        (*liveVisibilityBySlug)[pt.slug.toLowerCase()] = pub;
+                    if (pub && pt.audioUrl.isNotEmpty())
+                        out.push_back (std::move (pt));
+                }
             }
-            pt.artist = fieldStr (f, "artist_name").trim();
-            if (pt.artist.isEmpty()) pt.artist = pt.artistHandle;
-            pt.genre = fieldStr (f, "genre").trim();
-            pt.bpm = fieldStr (f, "bpm").trim();
-            pt.musicalKey = fieldStr (f, "musical_key").trim();
-            if (pt.musicalKey.isEmpty()) pt.musicalKey = fieldStr (f, "key").trim();
-            pt.audioUrl = fieldStr (f, "preview_url");
-            if (pt.audioUrl.isEmpty()) pt.audioUrl = fieldStr (f, "audio_url");
-            if (pt.audioUrl.isEmpty()) pt.audioUrl = fieldStr (f, "mp3_url");
-            pt.coverUrl = fieldStr (f, "cover_url");
-            if (pt.coverUrl.isEmpty()) pt.coverUrl = fieldStr (f, "cover_art_url");
-            if (pt.coverUrl.isEmpty()) pt.coverUrl = fieldStr (f, "cover");
-            pt.paletteStart = fieldStr (f, "palette_start").trim();
-            pt.paletteEnd = fieldStr (f, "palette_end").trim();
-            pt.freeDownload = fieldBool (f, "free_download") || fieldBool (f, "allow_downloads");
-            const int plays = fieldStr (f, "plays").getIntValue() + fieldStr (f, "play_count").getIntValue();
-            const int likes = fieldStr (f, "likes").getIntValue() + fieldStr (f, "likes_count").getIntValue();
-            pt.score = plays + likes * 4;
-            if (auto* ta = f["tags"].getArray())
-                for (const auto& tv : *ta)
-                    if (auto sVal = tv.toString().trim(); sVal.isNotEmpty())
-                        pt.tags.add (sVal.toLowerCase());
-            if (pt.audioUrl.isNotEmpty())
-                out.push_back (std::move (pt));
+        }
+    }
+
+    if (! gotApiJson)
+    {
+        juce::String pageToken;
+        bool anyPage = false;
+        for (int page = 0; page < 10; ++page)
+        {
+            juce::String url = "https://firestore.googleapis.com/v1/projects/vibez-73/databases/(default)/documents/tracks?pageSize=200";
+            if (pageToken.isNotEmpty())
+                url += "&pageToken=" + juce::URL::addEscapeChars (pageToken, false);
+            juce::var parsed;
+            const auto r = vibezapi::getApi (url, {}, parsed);
+            if (r.failed() || ! parsed.isObject())
+            {
+                if (! anyPage)
+                    return r.failed() ? r : juce::Result::fail ("Invalid tracks response");
+                break;
+            }
+            anyPage = true;
+            if (auto* docs = parsed["documents"].getArray())
+            {
+                for (const auto& doc : *docs)
+                {
+                    const auto& f = doc["fields"];
+                    if (! f.isObject())
+                        continue;
+                    auto pt = parseTrackFields (f, doc["name"].toString());
+                    const bool pub = isPublicTrackFields (f);
+                    if (liveVisibilityBySlug != nullptr && pt.slug.isNotEmpty())
+                        (*liveVisibilityBySlug)[pt.slug.toLowerCase()] = pub;
+                    if (pub && pt.audioUrl.isNotEmpty())
+                        out.push_back (std::move (pt));
+                }
+            }
+            pageToken = parsed["nextPageToken"].toString().trim();
+            if (pageToken.isEmpty())
+                break;
         }
     }
     return juce::Result::ok();
@@ -1109,19 +1292,121 @@ inline bool isGenreSyncing (const juce::String& genreName)
     return activeGenreSyncs().count (genreName) > 0;
 }
 
-inline void warmGenreCatalogAsync()
+inline void warmGenreCatalogAsync (std::function<void()> onDone = {})
 {
     static std::atomic<bool> started { false };
     if (started.exchange (true))
         return;
     auto sess = vibezapi::loadSession();
-    std::thread ([sess = std::move (sess)] () mutable {
+    std::thread ([sess = std::move (sess), onDone = std::move (onDone)] () mutable {
         std::vector<PublicTrackSummary> fetched;
-        if (fetchPublicTracks (sess, fetched).wasOk() && ! fetched.empty())
+        std::map<juce::String, bool> liveVisBySlug;
+        if (fetchPublicTracks (sess, fetched, &liveVisBySlug).wasOk() && ! fetched.empty())
         {
-            std::lock_guard<std::mutex> lk (genreSyncMutex());
-            if (genreCatalogCache().empty())
-                genreCatalogCache() = std::move (fetched);
+            {
+                std::lock_guard<std::mutex> lk (genreSyncMutex());
+                if (genreCatalogCache().empty())
+                    genreCatalogCache() = fetched;
+            }
+
+            std::set<juce::String> allLiveFilenames;
+            std::map<juce::String, const PublicTrackSummary*> liveBySlug;
+            for (const auto& t : fetched)
+            {
+                const auto displayBase = formatTrackFileBase (t.artist, t.title, t.bpm, t.musicalKey);
+                const auto safeBase = juce::File::createLegalFileName (displayBase);
+                const auto ext = extensionForUrl (t.audioUrl, ".mp3");
+                allLiveFilenames.insert ((safeBase + ext).toLowerCase());
+                if (t.slug.isNotEmpty())
+                    liveBySlug[t.slug.toLowerCase()] = &t;
+            }
+
+            bool changed = false;
+            const auto gRoot = genresRootFolder();
+            if (gRoot.isDirectory())
+            {
+                for (const auto& gd : juce::RangedDirectoryIterator (gRoot, false, "*", juce::File::findDirectories))
+                {
+                    for (const auto& f : juce::RangedDirectoryIterator (gd.getFile(), false, "*", juce::File::findFiles))
+                    {
+                        const auto lf = f.getFile();
+                        const auto ln = lf.getFileName().toLowerCase();
+                        if (! ln.startsWithChar ('.') && allLiveFilenames.count (ln) == 0)
+                        {
+                            lf.deleteFile();
+                            changed = true;
+                        }
+                    }
+                }
+            }
+
+            const auto base = rootFolder();
+            const auto licFile = base.getChildFile (".licenses.json");
+            auto licVar = juce::JSON::parse (licFile);
+            if (auto* licObj = licVar.getDynamicObject())
+            {
+                const auto& props = licObj->getProperties();
+                std::vector<juce::Identifier> toRemove;
+                for (int i = 0; i < props.size(); ++i)
+                {
+                    const auto keyId = props.getName (i);
+                    const auto val = props.getValueAt (i);
+                    if (! val.isObject())
+                        continue;
+                    const auto typeStr = val["type"].toString().toLowerCase();
+                    if (typeStr == "purchased")
+                        continue;
+                    const auto slugLower = val["slug"].toString().trim().toLowerCase();
+                    if (slugLower.isEmpty())
+                        continue;
+                    const auto visIt = liveVisBySlug.find (slugLower);
+                    if (visIt != liveVisBySlug.end() && ! visIt->second)
+                    {
+                        toRemove.push_back (keyId);
+                        const auto fn = keyId.toString();
+                        for (const char* sub : { "All", "Tracks" })
+                            base.getChildFile (sub).getChildFile (fn).deleteFile();
+                        changed = true;
+                        continue;
+                    }
+                    const auto liveIt = liveBySlug.find (slugLower);
+                    if (liveIt != liveBySlug.end())
+                    {
+                        const auto* pt = liveIt->second;
+                        if (auto* entryObj = val.getDynamicObject())
+                        {
+                            auto updateProp = [&] (const char* propName, const juce::String& nextVal) {
+                                if (nextVal.isNotEmpty() && entryObj->getProperty (propName).toString() != nextVal)
+                                {
+                                    entryObj->setProperty (propName, nextVal);
+                                    changed = true;
+                                }
+                            };
+                            updateProp ("coverUrl", pt->coverUrl);
+                            updateProp ("trackTitle", pt->title);
+                            updateProp ("trackArtist", pt->artist);
+                            updateProp ("paletteStart", pt->paletteStart);
+                            updateProp ("paletteEnd", pt->paletteEnd);
+                            updateProp ("genre", pt->genre);
+                            updateProp ("docId", pt->docId);
+                            updateProp ("authUserId", pt->authUserId);
+                            if (! entryObj->hasProperty ("monetizeStreams")
+                                || (bool) entryObj->getProperty ("monetizeStreams") != pt->monetizeStreams)
+                            {
+                                entryObj->setProperty ("monetizeStreams", pt->monetizeStreams);
+                                changed = true;
+                            }
+                            updateProp ("url", buildTrackUrl (pt->artistHandle, pt->slug));
+                        }
+                    }
+                }
+                for (const auto& k : toRemove)
+                    licObj->removeProperty (k);
+                if (changed)
+                    licFile.replaceWithText (juce::JSON::toString (licVar, false));
+            }
+            if (changed && onDone)
+                juce::MessageManager::callAsync (std::move (onDone));
         }
     }).detach();
 }
@@ -1228,6 +1513,35 @@ inline void syncGenreAsync (const juce::String& genreName, std::function<void()>
             const auto existingEntry = licObj->getProperty (juce::Identifier (key));
             const bool alreadyPurchased = existingEntry.isObject() && existingEntry["type"].toString() == "purchased";
             const bool isOwn = isOwnTrackForSession (sess, ownHandle, ownLegacyUid, t.authUserId, t.artistHandle);
+            if (alreadyPurchased)
+            {
+                if (auto* peObj = existingEntry.getDynamicObject())
+                {
+                    bool metaChanged = false;
+                    auto patch = [&] (const char* propName, const juce::String& val) {
+                        if (val.isNotEmpty() && peObj->getProperty (propName).toString() != val)
+                        {
+                            peObj->setProperty (propName, val);
+                            metaChanged = true;
+                        }
+                    };
+                    patch ("coverUrl", t.coverUrl);
+                    patch ("trackTitle", t.title);
+                    patch ("trackArtist", t.artist);
+                    patch ("paletteStart", t.paletteStart);
+                    patch ("paletteEnd", t.paletteEnd);
+                    patch ("docId", t.docId);
+                    patch ("authUserId", t.authUserId);
+                    if (! peObj->hasProperty ("monetizeStreams")
+                        || (bool) peObj->getProperty ("monetizeStreams") != t.monetizeStreams)
+                    {
+                        peObj->setProperty ("monetizeStreams", t.monetizeStreams);
+                        metaChanged = true;
+                    }
+                    if (metaChanged)
+                        licFile.replaceWithText (juce::JSON::toString (licVar, false));
+                }
+            }
             if (! alreadyPurchased)
             {
                 auto* info = new juce::DynamicObject();
@@ -1282,6 +1596,12 @@ inline void syncGenreAsync (const juce::String& genreName, std::function<void()>
                 }
                 if (t.slug.isNotEmpty())
                     info->setProperty ("slug", t.slug);
+                const auto docId = t.docId.isNotEmpty() ? t.docId : t.slug;
+                if (docId.isNotEmpty())
+                    info->setProperty ("docId", docId);
+                if (t.authUserId.isNotEmpty())
+                    info->setProperty ("authUserId", t.authUserId);
+                info->setProperty ("monetizeStreams", t.monetizeStreams);
                 info->setProperty ("url", buildTrackUrl (t.artistHandle, t.slug));
                 licObj->setProperty (juce::Identifier (key), juce::var (info));
                 licFile.replaceWithText (juce::JSON::toString (licVar, false));

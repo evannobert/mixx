@@ -662,8 +662,6 @@ void scheduleClip (const Song& song, const Clip& clip, std::size_t clipIndex, do
         if (ch >= 0 && ch < (int) song.channels.size())
             trackChannel = ch;
     }
-    if (song.linkTracksToMixer && trackChannel < 0)
-        return;
 
     // one tick of slack to catch the "off" that falls exactly at the end of the clip
     if (! overlaps ((double) clip.start, (double) clip.end() + 1.0))

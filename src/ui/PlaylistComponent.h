@@ -305,6 +305,7 @@ private:
                       lanePoint, laneTension, laneDraw, trackResize, headerSelect, headerReorder, preview, trackZoom, heightZoom, timeZoom, perfLaunch, clipGain, swipe, warpMarker, drumStep,
                       inlinePrNote, inlinePrSelect, inlinePrErase, inlinePrPaint, inlinePrResize, inlinePrScroll, inlinePrHScroll };
     void swipeTimeSelectionToComp (int lane);
+    void recordVibezPlaylistInsert (const juce::File& file);
     // Inline drum step editing directly inside Playlist clips
     int drumStepClip = -1, drumStepChannel = -1, drumStepLast = -1;
     bool drumStepPaintOn = true;

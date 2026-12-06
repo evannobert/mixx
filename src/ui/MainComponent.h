@@ -537,7 +537,8 @@ private:
 
     // tempo: a number dragged by its digits (whole BPM or decimals), with tap tempo in its menu
     class TempoDisplay final : public juce::Component,
-                               public ui::HintSource
+                               public ui::HintSource,
+                               private juce::Timer
     {
     public:
         explicit TempoDisplay (AudioEngine& e) : engine (e) {}
@@ -552,12 +553,16 @@ private:
         void showTap();
 
     private:
+        void timerCallback() override;
         bool isOnDecimals (int x) const;
         void setBpm (double bpm);
+        void commitBpm (double bpm, bool undoable);
         ui::ValueSpec spec() const;
         AudioEngine& engine;
         double startBpm = 0.0;
-        bool dragOnDecimals = false, dragging = false, mouseLocked = false;
+        double previewBpm = 0.0;
+        double lastCommitMs = 0.0;
+        bool dragOnDecimals = false, dragging = false, mouseLocked = false, hasPreviewBpm = false, dragUndoSaved = false;
         int decimalX = 0; // x of the decimal point, from the last paint
     };
     TempoDisplay tempoDisplay { engine };

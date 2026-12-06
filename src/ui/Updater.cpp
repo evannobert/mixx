@@ -7,6 +7,9 @@
 #include <atomic>
 #include <mutex>
 #include <thread>
+#if JUCE_MAC
+#include <unistd.h>
+#endif
 
 namespace mixx::updater
 {
@@ -80,7 +83,7 @@ bool httpGetText (const juce::String& url, juce::String& out, juce::String& err)
                     .withStatusCode (&status)
                     .withExtraHeaders ("User-Agent: mixx/" + juce::String (JUCE_APPLICATION_VERSION_STRING)
                                        + "\r\nAccept: application/vnd.github+json\r\n");
-    auto stream = juce::URL (url).createInputStream (opts);
+    auto stream = juce::URL::createWithoutParsing (url).createInputStream (opts);
     if (stream == nullptr || status < 200 || status >= 300)
     {
         err = status > 0 ? tr ("Server returned HTTP {0}", { juce::String (status) }) : tr ("Could not reach update server");
@@ -242,7 +245,7 @@ void startDownload()
                         .withNumRedirectsToFollow (6)
                         .withStatusCode (&status)
                         .withExtraHeaders ("User-Agent: mixx/" + juce::String (JUCE_APPLICATION_VERSION_STRING) + "\r\n");
-        auto stream = juce::URL (juce::String::fromUTF8 (asset.url.c_str())).createInputStream (opts);
+        auto stream = juce::URL::createWithoutParsing (juce::String::fromUTF8 (asset.url.c_str())).createInputStream (opts);
         if (stream == nullptr || status < 200 || status >= 300)
         {
             fail (status > 0 ? tr ("Download failed (HTTP {0})", { juce::String (status) }) : tr ("Could not download update"));
@@ -334,6 +337,108 @@ void startDownload()
         notifyUi();
     }).detach();
 }
+
+#if JUCE_MAC
+juce::File findWritableAppBundle()
+{
+    for (auto f = juce::File::getSpecialLocation (juce::File::currentApplicationFile);
+         f != juce::File() && f != f.getParentDirectory();
+         f = f.getParentDirectory())
+    {
+        if (f.isDirectory() && f.hasFileExtension (".app"))
+            return f.getParentDirectory().hasWriteAccess() ? f : juce::File();
+    }
+    return {};
+}
+#endif
+
+bool canSelfInstallFile (const juce::File& file)
+{
+    if (! file.existsAsFile())
+        return false;
+   #if JUCE_MAC
+    return file.hasFileExtension (".dmg") && findWritableAppBundle().isDirectory();
+   #elif JUCE_WINDOWS
+    return file.hasFileExtension (".exe");
+   #else
+    return false;
+   #endif
+}
+
+void installDownloadedUpdate (const juce::File& file)
+{
+    std::function<void (std::function<void()>)> confirmDiscard;
+    {
+        std::scoped_lock lk (state().mu);
+        confirmDiscard = state().host.confirmDiscard;
+    }
+
+    if (! canSelfInstallFile (file))
+    {
+       #if JUCE_MAC || JUCE_WINDOWS
+        file.startAsProcess();
+       #endif
+        file.revealToUser();
+        return;
+    }
+
+    auto proceed = [file] {
+       #if JUCE_MAC
+        if (file.hasFileExtension (".dmg"))
+        {
+            const auto appBundle = findWritableAppBundle();
+            if (appBundle.isDirectory())
+            {
+                const char* script =
+                    "PID=\"$1\"; DMG=\"$2\"; APP=\"$3\"; "
+                    "i=0; while kill -0 \"$PID\" 2>/dev/null && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done; "
+                    "MNT=$(mktemp -d /tmp/mixx-update.XXXXXX) || exit 1; "
+                    "if hdiutil attach \"$DMG\" -nobrowse -readonly -mountpoint \"$MNT\" -quiet; then "
+                    "  SRC=\"$MNT/mixx.app\"; "
+                    "  if [ ! -d \"$SRC\" ]; then "
+                    "    for c in \"$MNT\"/*.app; do [ -d \"$c\" ] && SRC=\"$c\" && break; done; "
+                    "  fi; "
+                    "  if [ -d \"$SRC\" ]; then "
+                    "    rm -rf \"$APP.old\"; "
+                    "    if mv \"$APP\" \"$APP.old\"; then "
+                    "      if ditto \"$SRC\" \"$APP\"; then "
+                    "        xattr -dr com.apple.quarantine \"$APP\" 2>/dev/null || true; "
+                    "        rm -rf \"$APP.old\"; "
+                    "      else "
+                    "        rm -rf \"$APP\"; mv \"$APP.old\" \"$APP\"; "
+                    "      fi; "
+                    "    fi; "
+                    "  fi; "
+                    "  hdiutil detach \"$MNT\" -quiet || true; "
+                    "fi; "
+                    "rmdir \"$MNT\" 2>/dev/null || true; "
+                    "open -n \"$APP\"";
+                juce::ChildProcess helper;
+                if (helper.start (juce::StringArray { "/bin/sh", "-c", juce::String (script), "mixx-updater",
+                                                      juce::String ((juce::int64) getpid()),
+                                                      file.getFullPathName(), appBundle.getFullPathName() }))
+                {
+                    juce::JUCEApplicationBase::quit();
+                    return;
+                }
+            }
+        }
+       #elif JUCE_WINDOWS
+        if (file.hasFileExtension (".exe") && file.startAsProcess())
+        {
+            juce::JUCEApplicationBase::quit();
+            return;
+        }
+       #endif
+        file.startAsProcess();
+        file.revealToUser();
+    };
+
+    if (confirmDiscard)
+        confirmDiscard (std::move (proceed));
+    else
+        proceed();
+}
 } // namespace
 
 update::Flavour flavour()
@@ -423,10 +528,7 @@ UpdateBar::UpdateBar()
             state().cancelDownload.store (true);
         else if (ph == Phase::ready && f.existsAsFile())
         {
-           #if JUCE_MAC || JUCE_WINDOWS
-            f.startAsProcess();
-           #endif
-            f.revealToUser();
+            installDownloadedUpdate (f);
         }
     };
     addAndMakeVisible (updateButton);
@@ -493,7 +595,7 @@ void UpdateBar::resized()
     }
     if (updateButton.isVisible())
     {
-        updateButton.setBounds (r.removeFromRight (100));
+        updateButton.setBounds (r.removeFromRight (126));
         r.removeFromRight (6);
     }
     if (notesButton.isVisible())
@@ -516,12 +618,14 @@ void UpdateBar::refresh()
     Phase ph;
     update::Release rel;
     juce::String err;
+    juce::File downloaded;
     float prog = -1.0f;
     {
         std::scoped_lock lk (state().mu);
         ph = state().phase;
         rel = state().release;
         err = state().error;
+        downloaded = state().downloadedFile;
         prog = state().progress;
     }
 
@@ -548,9 +652,12 @@ void UpdateBar::refresh()
     }
     else if (ph == Phase::ready)
     {
-        message.setText (tr ("mixx {0} downloaded to Downloads", { ver }), juce::dontSendNotification);
+        const bool selfInstall = canSelfInstallFile (downloaded);
+        message.setText (selfInstall ? tr ("mixx {0} is ready to install", { ver })
+                                     : tr ("mixx {0} downloaded to Downloads", { ver }),
+                         juce::dontSendNotification);
         notesButton.setVisible (false);
-        updateButton.setButtonText (tr ("Open"));
+        updateButton.setButtonText (selfInstall ? tr ("Install & Restart") : tr ("Open"));
         updateButton.setVisible (true);
         otherButton.setVisible (false);
     }

@@ -1,6 +1,7 @@
 #include "ui/ControllerBridge.h"
 #include <VibezMixxAssets.h>
 #include "ui/VibezSocialPanels.h"
+#include "ui/VibezAnalytics.h"
 #include "ui/VibezLikesSync.h"
 #include "ui/ExternalDrag.h"
 #include "ui/AudioClipboard.h"
@@ -717,25 +718,38 @@ MainComponent::MainComponent (AudioEngine& e, bool restoreUserSettings)
                     safe->browser.refreshRoots();
             });
         }
+        else
+        {
+            vibezlikes::clearAccountCacheIfPresent();
+        }
     }
     vibezStrip.onNotifications = [this] { openVibezNotifications(); };
     vibezStrip.onMessages = [this] { openVibezMessages(); };
     vibezStrip.onSaveVibez = [this] { saveToVibezAudio(); };
-    vibezStrip.onOpenVibez = [] { juce::URL ("https://vibez.audio").launchInDefaultBrowser(); };
+    vibezStrip.onOpenVibez = [this] {
+        auto handle = vibezStrip.username.trim().trimCharactersAtStart ("@");
+        if (handle.isEmpty() || handle.equalsIgnoreCase ("Sign in") || handle.equalsIgnoreCase ("vibez"))
+            handle = vibezapi::loadSession().username.trim().trimCharactersAtStart ("@");
+        const auto url = handle.isNotEmpty() ? ("https://vibez.audio/@" + handle) : juce::String ("https://vibez.audio");
+        juce::URL (url).launchInDefaultBrowser();
+    };
     vibezStrip.onSettings = [this] { openSettings (0); };
     vibezStrip.onSignIn = [this] { showLoginGate(); };
     vibezStrip.onSignOut = [this] {
         VibezCreateWindow::closeAndClearActive();
         VibezLoginGate::signOutAndClearSession();
+        vibezlikes::clearAccountCache();
         vibezStrip.signedIn = false;
         vibezStrip.username = "Sign in";
         vibezStrip.unreadCount = 0;
         vibezStrip.clearProfileAppearance();
-        if (notificationsSideCard) notificationsSideCard->setVisible (false);
-        if (messagesSideCard) messagesSideCard->setVisible (false);
+        if (notificationsSideCard) { notificationsSideCard->setVisible (false); removeChildComponent (notificationsSideCard.get()); notificationsSideCard.reset(); }
+        if (messagesSideCard) { messagesSideCard->setVisible (false); removeChildComponent (messagesSideCard.get()); messagesSideCard.reset(); }
+        browser.refreshRoots();
     };
     BrowserComponent::attachHeaderTrailing (&browser, &vibezStrip);
     BrowserComponent::setOpenVibezCreateHandler ([this] { saveToVibezAudio(); });
+    BrowserComponent::setOpenVibezSignInHandler ([this] { showLoginGate(); });
 
     // mixx top-bar quick actions: + XSYNTH, + RACK (mixx Rack.vst3), + CLIP (mixx Soft Clip), and LIGHT/DARK
     mixxXSynthButton.getProperties().set (theme::LookAndFeel::mixxPlateProperty, (juce::int64) 0xffad55ff);
@@ -1515,6 +1529,7 @@ MainComponent::MainComponent (AudioEngine& e, bool restoreUserSettings)
 
 MainComponent::~MainComponent()
 {
+    vibezanalytics::markShuttingDown();
    #if JUCE_MAC
     juce::MenuBarModel::setMacMainMenu (nullptr);
    #endif
@@ -6250,15 +6265,40 @@ ui::ValueSpec MainComponent::TempoDisplay::spec() const
     return s;
 }
 
-void MainComponent::TempoDisplay::setBpm (double bpm)
+void MainComponent::TempoDisplay::commitBpm (double bpm, bool undoable)
 {
     bpm = controls::clampTempo (bpm);
 
     if (std::abs (bpm - engine.getSong().bpm) > 1e-9)
-        engine.editSong ([bpm] (Song& s) { clipops::followTempo (s, bpm); });
+        engine.editSong ([bpm] (Song& s) { clipops::followTempo (s, bpm); }, undoable);
     engine.getLink().proposeTempo (bpm); // (round 190gl: the peers follow; also when the project already had this tempo)
+    lastCommitMs = juce::Time::getMillisecondCounterHiRes();
+}
 
+void MainComponent::TempoDisplay::setBpm (double bpm)
+{
+    stopTimer();
+    hasPreviewBpm = false;
+    dragUndoSaved = false;
+    commitBpm (bpm, true);
     repaint();
+}
+
+void MainComponent::TempoDisplay::timerCallback()
+{
+    stopTimer();
+    if (! hasPreviewBpm)
+        return;
+    if (dragging)
+    {
+        commitBpm (previewBpm, ! dragUndoSaved);
+        dragUndoSaved = true;
+    }
+    else
+    {
+        commitBpm (previewBpm, true);
+        hasPreviewBpm = false;
+    }
 }
 
 bool MainComponent::TempoDisplay::isOnDecimals (int x) const
@@ -6281,7 +6321,7 @@ void MainComponent::TempoDisplay::paint (juce::Graphics& g)
 
     // (round 190gl: the Link session's tempo while Link is on; to the thousandth shown, so 96.99995 reads 97.000 — the
     // whole number and the decimals used to be cut apart and showed 96.000)
-    const auto bpm = linksync::displayTempo (engine.shownTempo());
+    const auto bpm = linksync::displayTempo (hasPreviewBpm ? previewBpm : engine.shownTempo());
     const auto whole = juce::String ((int) std::floor (bpm + 1e-9));
     const auto fraction = juce::String (bpm - std::floor (bpm + 1e-9), 3).fromFirstOccurrenceOf (".", false, false).paddedRight ('0', 3).substring (0, 3);
 
@@ -6321,9 +6361,13 @@ void MainComponent::TempoDisplay::mouseDown (const juce::MouseEvent& e)
     }
 
     startBpm = engine.shownTempo();
+    previewBpm = startBpm;
     dragOnDecimals = isOnDecimals (e.x);
     dragging = true;
     mouseLocked = false;
+    hasPreviewBpm = false;
+    dragUndoSaved = false;
+    stopTimer();
     repaint();
 }
 
@@ -6337,17 +6381,34 @@ void MainComponent::TempoDisplay::mouseDrag (const juce::MouseEvent& e)
             e.source.enableUnboundedMouseMovement (true, false);
         }
         engine.noteTweaked ({ AutomationTargetKind::tempo, 0 });
-        setBpm (controls::tempoDrag (startBpm, -e.getDistanceFromDragStartY(), dragOnDecimals, e.mods.isCtrlDown()));
+        previewBpm = controls::clampTempo (controls::tempoDrag (startBpm, -e.getDistanceFromDragStartY(), dragOnDecimals, e.mods.isCtrlDown()));
+        hasPreviewBpm = true;
+        repaint();
+        if (juce::Time::getMillisecondCounterHiRes() - lastCommitMs >= 33.0)
+        {
+            commitBpm (previewBpm, ! dragUndoSaved);
+            dragUndoSaved = true;
+            stopTimer();
+        }
+        else if (! isTimerRunning())
+        {
+            startTimer (35);
+        }
     }
 }
 
 void MainComponent::TempoDisplay::mouseUp (const juce::MouseEvent& e)
 {
+    stopTimer();
     if (mouseLocked)
     {
         mouseLocked = false;
         e.source.enableUnboundedMouseMovement (false);
     }
+    if (hasPreviewBpm && std::abs (previewBpm - engine.getSong().bpm) > 1e-9)
+        commitBpm (previewBpm, ! dragUndoSaved);
+    hasPreviewBpm = false;
+    dragUndoSaved = false;
     dragging = false;
     repaint();
 }
@@ -6367,7 +6428,20 @@ void MainComponent::TempoDisplay::mouseWheelMove (const juce::MouseEvent& e, con
 
     const auto step = isOnDecimals (e.x) ? 0.01 : 1.0;
     engine.noteTweaked ({ AutomationTargetKind::tempo, 0 });
-    setBpm (engine.shownTempo() + (delta > 0.0f ? 1.0 : -1.0) * step * (e.mods.isCtrlDown() ? 0.1 : 1.0));
+    const auto base = hasPreviewBpm ? previewBpm : engine.shownTempo();
+    previewBpm = controls::clampTempo (base + (delta > 0.0f ? 1.0 : -1.0) * step * (e.mods.isCtrlDown() ? 0.1 : 1.0));
+    hasPreviewBpm = true;
+    repaint();
+    if (juce::Time::getMillisecondCounterHiRes() - lastCommitMs >= 33.0)
+    {
+        commitBpm (previewBpm, true);
+        hasPreviewBpm = false;
+        stopTimer();
+    }
+    else
+    {
+        startTimer (45);
+    }
 }
 
 ui::Hint MainComponent::TempoDisplay::hintAt (juce::Point<int> p)
@@ -10227,6 +10301,11 @@ void MainComponent::VibezStrip::mouseDown (const juce::MouseEvent& e)
         if (! signedIn)
         {
             addIconItem (m, tr ("Sign in to vibez"), 0xea77, [this] { if (onSignIn) onSignIn(); });
+            if (updater::offered())
+            {
+                m.addSeparator();
+                addIconItem (m, tr ("Check for updates..."), 0xe923, [] { updater::checkNow(); });
+            }
         }
         else
         {
@@ -10236,6 +10315,8 @@ void MainComponent::VibezStrip::mouseDown (const juce::MouseEvent& e)
             addIconItem (m, tr ("View profile"), 0xe7fd, [this] { if (onOpenVibez) onOpenVibez(); });
             addIconItem (m, tr ("Direct Messages"), 0xe0b7, [this] { if (onMessages) onMessages(); });
             addIconItem (m, tr ("Notifications"), 0xe7f4, [this] { if (onNotifications) onNotifications(); });
+            if (updater::offered())
+                addIconItem (m, tr ("Check for updates..."), 0xe923, [] { updater::checkNow(); });
             m.addSeparator();
             addIconItem (m, tr ("Sign out"), 0xe9ba, [this] { if (onSignOut) onSignOut(); });
         }
@@ -10529,11 +10610,7 @@ void MainComponent::openVibezNotifications()
 
     if (notificationsSideCard == nullptr)
     {
-        auto panel = std::make_unique<VibezNotificationsPanel>();
-        panel->onUnreadChanged = [this] (int unread) {
-            vibezStrip.unreadCount = unread;
-            vibezStrip.repaint();
-        };
+        auto panel = std::make_unique<VibezWebSidePanel> ("Notifications", "/notifications", "Notifications");
         panel->onClose = [this] {
             if (notificationsSideCard != nullptr)
                 notificationsSideCard->setVisible (false);
@@ -10543,7 +10620,7 @@ void MainComponent::openVibezNotifications()
     }
     else
     {
-        static_cast<VibezNotificationsPanel*> (notificationsSideCard.get())->refreshNow();
+        static_cast<VibezWebSidePanel*> (notificationsSideCard.get())->refreshNow();
     }
     notificationsSideCard->setVisible (true);
     resized();
@@ -10563,22 +10640,7 @@ void MainComponent::openVibezMessages()
 
     if (messagesSideCard == nullptr)
     {
-        VibezMessagesPanel::Callbacks cb;
-        cb.onPackageCurrentProject = [this] (const juce::File& targetFolder, const juce::String& title, juce::File& writtenZip) -> bool {
-            targetFolder.createDirectory();
-            auto stem = title.isNotEmpty() ? juce::File::createLegalFileName (title) : juce::String ("mixx-project");
-            if (stem.endsWithIgnoreCase (ProjectFile::extension))
-                stem = stem.dropLastCharacters (juce::String (ProjectFile::extension).length());
-            writtenZip = targetFolder.getChildFile (stem + ".zip");
-            engine.capturePluginStates();
-            ProjectPackage::Result result;
-            juce::String error;
-            return ProjectPackage::exportZip (engine.getSong(), stem, writtenZip, result, error, &engine.getPluginHost());
-        };
-        cb.currentProjectName = [this] { return projectName; };
-        cb.currentProjectBpm = [this] { return engine.getSong().bpm; };
-        cb.onOpenProject = [this] (const juce::File& f) { confirmDiscard ([this, f] { openFile (f); }); };
-        auto panel = std::make_unique<VibezMessagesPanel> (std::move (cb));
+        auto panel = std::make_unique<VibezWebSidePanel> ("Messages", "/inbox", "Inbox");
         panel->onClose = [this] {
             if (messagesSideCard != nullptr)
                 messagesSideCard->setVisible (false);
@@ -10588,7 +10650,7 @@ void MainComponent::openVibezMessages()
     }
     else
     {
-        static_cast<VibezMessagesPanel*> (messagesSideCard.get())->refreshNow();
+        static_cast<VibezWebSidePanel*> (messagesSideCard.get())->refreshNow();
     }
     messagesSideCard->setVisible (true);
     resized();
@@ -10602,6 +10664,7 @@ void MainComponent::saveToVibezAudio()
     const auto curUid = vibezapi::loadSession().uid;
     if (createWindow != nullptr && createWindow->isVisible() && curUid == lastUid)
     {
+        createWindow->openCreateTab();
         createWindow->toFront (true);
         return;
     }
