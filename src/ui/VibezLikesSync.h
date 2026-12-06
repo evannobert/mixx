@@ -427,6 +427,319 @@ inline juce::var fetchProfile (const vibezapi::Session& s)
     return {};
 }
 
+inline juce::var unwrapFirestoreValue (const juce::var& v)
+{
+    if (! v.isObject())
+        return v;
+    if (! v["stringValue"].isVoid())
+        return v["stringValue"].toString();
+    if (! v["timestampValue"].isVoid())
+        return v["timestampValue"].toString();
+    if (! v["booleanValue"].isVoid())
+        return (bool) v["booleanValue"];
+    if (! v["integerValue"].isVoid())
+        return (juce::int64) v["integerValue"].toString().getLargeIntValue();
+    if (! v["doubleValue"].isVoid())
+        return (double) v["doubleValue"];
+    if (! v["nullValue"].isVoid())
+        return {};
+    if (const auto arrVal = v["arrayValue"]; arrVal.isObject())
+    {
+        juce::Array<juce::var> out;
+        if (auto* items = arrVal["values"].getArray())
+            for (const auto& item : *items)
+                out.add (unwrapFirestoreValue (item));
+        return juce::var (out);
+    }
+    if (const auto mapVal = v["mapValue"]; mapVal.isObject())
+    {
+        auto* outObj = new juce::DynamicObject();
+        if (auto* mapObj = mapVal["fields"].getDynamicObject())
+            for (const auto& kv : mapObj->getProperties())
+                outObj->setProperty (kv.name, unwrapFirestoreValue (kv.value));
+        return juce::var (outObj);
+    }
+    if (v["fields"].isObject() || v["createTime"].isString())
+    {
+        auto* outObj = new juce::DynamicObject();
+        if (auto* fieldsObj = v["fields"].getDynamicObject())
+            for (const auto& kv : fieldsObj->getProperties())
+                outObj->setProperty (kv.name, unwrapFirestoreValue (kv.value));
+        if (! outObj->hasProperty ("id") || outObj->getProperty ("id").toString().isEmpty())
+        {
+            const auto docId = v["name"].toString().fromLastOccurrenceOf ("/", false, false).trim();
+            if (docId.isNotEmpty())
+                outObj->setProperty ("id", docId);
+        }
+        return juce::var (outObj);
+    }
+    return v;
+}
+
+inline bool fetchSyncDataFromFirestore (vibezapi::Session& sess, juce::var& outSyncRes)
+{
+    const auto uid = sess.uid.trim();
+    if (uid.isEmpty())
+        return false;
+
+    const juce::String fsBase = "https://firestore.googleapis.com/v1/projects/vibez-73/databases/(default)/documents";
+    const juce::String docPrefix = "projects/vibez-73/databases/(default)/documents/";
+    const bool hasFreshAuth = vibezapi::ensureFreshIdToken (sess);
+    const juce::String authTok = hasFreshAuth ? sess.idToken : juce::String();
+
+    auto makeFieldFilter = [] (const juce::String& fieldPath, const juce::String& strVal) {
+        auto* fp = new juce::DynamicObject();
+        fp->setProperty ("fieldPath", fieldPath);
+        auto* val = new juce::DynamicObject();
+        val->setProperty ("stringValue", strVal);
+        auto* ff = new juce::DynamicObject();
+        ff->setProperty ("field", juce::var (fp));
+        ff->setProperty ("op", "EQUAL");
+        ff->setProperty ("value", juce::var (val));
+        auto* whereObj = new juce::DynamicObject();
+        whereObj->setProperty ("fieldFilter", juce::var (ff));
+        return juce::var (whereObj);
+    };
+
+    auto runQuery = [&] (const juce::String& collectionId, bool allDescendants,
+                         const juce::String& filterField, const juce::String& filterVal,
+                         int limit, bool allowUnauthFallback, juce::var& rowsOut) -> bool {
+        auto* fromEntry = new juce::DynamicObject();
+        fromEntry->setProperty ("collectionId", collectionId);
+        if (allDescendants)
+            fromEntry->setProperty ("allDescendants", true);
+        juce::Array<juce::var> fromArr;
+        fromArr.add (juce::var (fromEntry));
+
+        auto* sq = new juce::DynamicObject();
+        sq->setProperty ("from", juce::var (fromArr));
+        sq->setProperty ("where", makeFieldFilter (filterField, filterVal));
+        if (limit > 0)
+            sq->setProperty ("limit", limit);
+
+        auto* body = new juce::DynamicObject();
+        body->setProperty ("structuredQuery", juce::var (sq));
+
+        int status = 0;
+        if (vibezapi::postApiAny (fsBase + ":runQuery", authTok, juce::var (body), rowsOut, &status).wasOk()
+            && rowsOut.isArray())
+            return true;
+        if (allowUnauthFallback && authTok.isNotEmpty() && (status == 401 || status == 403))
+            return vibezapi::postApiAny (fsBase + ":runQuery", {}, juce::var (body), rowsOut, &status).wasOk()
+                   && rowsOut.isArray();
+        return false;
+    };
+
+    auto batchGetDocs = [&] (const juce::String& collection, const std::vector<juce::String>& ids,
+                             std::map<juce::String, juce::var>& docsById) {
+        for (std::size_t i = 0; i < ids.size(); i += 80)
+        {
+            juce::Array<juce::var> docPaths;
+            const auto end = juce::jmin (ids.size(), i + 80);
+            for (std::size_t j = i; j < end; ++j)
+            {
+                const auto cleanId = ids[j].trim();
+                if (cleanId.isNotEmpty() && ! cleanId.containsChar ('/'))
+                    docPaths.add (docPrefix + collection + "/" + cleanId);
+            }
+            if (docPaths.isEmpty())
+                continue;
+            auto* body = new juce::DynamicObject();
+            body->setProperty ("documents", juce::var (docPaths));
+            juce::var rows;
+            int status = 0;
+            bool ok = vibezapi::postApiAny (fsBase + ":batchGet", authTok, juce::var (body), rows, &status).wasOk()
+                      && rows.isArray();
+            if (! ok && authTok.isNotEmpty() && (status == 401 || status == 403))
+                ok = vibezapi::postApiAny (fsBase + ":batchGet", {}, juce::var (body), rows, &status).wasOk()
+                     && rows.isArray();
+            if (! ok)
+                continue;
+            if (auto* arr = rows.getArray())
+            {
+                for (const auto& row : *arr)
+                {
+                    if (! row.isObject())
+                        continue;
+                    const auto found = row["found"];
+                    if (! found.isObject())
+                        continue;
+                    const auto docId = found["name"].toString().fromLastOccurrenceOf ("/", false, false).trim();
+                    if (docId.isEmpty())
+                        continue;
+                    docsById[docId] = unwrapFirestoreValue (found);
+                }
+            }
+        }
+    };
+
+    juce::var profileVar;
+    {
+        juce::var doc;
+        const auto profUrl = fsBase + "/profiles/" + juce::URL::addEscapeChars (uid, true);
+        if (vibezapi::getApi (profUrl, authTok, doc).failed() && authTok.isNotEmpty())
+            vibezapi::getApi (profUrl, {}, doc);
+        if (doc.isObject() && doc["fields"].isObject())
+            profileVar = unwrapFirestoreValue (doc);
+    }
+
+    std::set<juce::String> neededTrackSlugs;
+    std::set<juce::String> likedPlaylistIds;
+    auto collectTrackSlug = [&] (const juce::String& raw) {
+        const auto s = raw.trim();
+        if (s.isNotEmpty() && ! s.startsWith ("pl:") && ! s.containsChar ('/'))
+            neededTrackSlugs.insert (s);
+    };
+
+    if (const auto recVar = juce::JSON::parse (rootFolder().getChildFile (".vibez-recent.json")); recVar.isArray())
+        for (const auto& rv : *recVar.getArray())
+            collectTrackSlug (rv.toString());
+    if (profileVar.isObject())
+        for (const char* arrKey : { "recent", "recent_tracks", "rotation" })
+            if (auto* arr = profileVar[arrKey].getArray())
+                for (const auto& rv : *arr)
+                    collectTrackSlug (rv.toString());
+
+    juce::Array<juce::var> likesArr;
+    bool likesQueryOk = false;
+    {
+        juce::var rows;
+        if (runQuery ("likes", true, "auth_user_id", uid, 0, true, rows))
+        {
+            likesQueryOk = true;
+            if (auto* arr = rows.getArray())
+            {
+                for (const auto& row : *arr)
+                {
+                    if (! row.isObject() || ! row["document"].isObject())
+                        continue;
+                    const auto& rawDoc = row["document"];
+                    auto unwrapped = unwrapFirestoreValue (rawDoc);
+                    if (! unwrapped.isObject())
+                        continue;
+                    auto slug = unwrapped["track_slug"].toString().trim();
+                    if (slug.isEmpty()) slug = unwrapped["track_id"].toString().trim();
+                    if (slug.isEmpty()) slug = unwrapped["slug"].toString().trim();
+                    if (slug.isEmpty())
+                    {
+                        const auto fullName = rawDoc["name"].toString();
+                        const auto beforeLikes = fullName.upToLastOccurrenceOf ("/likes/", false, false);
+                        if (beforeLikes.isNotEmpty())
+                            slug = beforeLikes.fromLastOccurrenceOf ("/", false, false).trim();
+                    }
+                    if (slug.isEmpty())
+                        continue;
+                    if (slug.startsWith ("pl:"))
+                    {
+                        const auto plId = slug.substring (3).trim();
+                        if (plId.isNotEmpty())
+                            likedPlaylistIds.insert (plId);
+                        continue;
+                    }
+                    if (auto* uObj = unwrapped.getDynamicObject(); uObj != nullptr && ! uObj->hasProperty ("track_slug"))
+                        uObj->setProperty ("track_slug", slug);
+                    likesArr.add (unwrapped);
+                    collectTrackSlug (slug);
+                }
+            }
+        }
+    }
+
+    juce::Array<juce::var> ordersArr;
+    if (authTok.isNotEmpty())
+    {
+        juce::var rows;
+        if (runQuery ("orders", false, "buyer_uid", uid, 100, false, rows))
+        {
+            if (auto* arr = rows.getArray())
+            {
+                for (const auto& row : *arr)
+                {
+                    if (! row.isObject() || ! row["document"].isObject())
+                        continue;
+                    const auto unwrapped = unwrapFirestoreValue (row["document"]);
+                    if (! unwrapped.isObject())
+                        continue;
+                    ordersArr.add (unwrapped);
+                    if (auto* items = unwrapped["items"].getArray())
+                    {
+                        for (const auto& item : *items)
+                        {
+                            if (! item.isObject())
+                                continue;
+                            collectTrackSlug (item["slug"].toString());
+                            if (auto* pts = item["playlist_tracks"].getArray())
+                                for (const auto& pt : *pts)
+                                    if (pt.isObject())
+                                        collectTrackSlug (pt["slug"].toString());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    juce::Array<juce::var> playlistsArr;
+    std::set<juce::String> seenPlaylistIds;
+    auto pushPlaylist = [&] (const juce::var& pl) {
+        if (! pl.isObject())
+            return;
+        auto id = pl["id"].toString().trim();
+        if (id.isEmpty())
+            id = pl["slug"].toString().trim();
+        if (id.isEmpty())
+            id = pl["title"].toString().trim();
+        if (id.isNotEmpty() && ! seenPlaylistIds.insert (id).second)
+            return;
+        playlistsArr.add (pl);
+        for (const char* key : { "track_slugs", "tracks" })
+            if (auto* arr = pl[key].getArray())
+                for (const auto& v : *arr)
+                    collectTrackSlug (v.isString() ? v.toString() : v["slug"].toString());
+    };
+    {
+        juce::var rows;
+        if (runQuery ("playlists", false, "auth_user_id", uid, 100, true, rows))
+        {
+            if (auto* arr = rows.getArray())
+                for (const auto& row : *arr)
+                    if (row.isObject() && row["document"].isObject())
+                        pushPlaylist (unwrapFirestoreValue (row["document"]));
+        }
+    }
+    if (! likedPlaylistIds.empty())
+    {
+        std::vector<juce::String> plIds (likedPlaylistIds.begin(), likedPlaylistIds.end());
+        std::map<juce::String, juce::var> likedPls;
+        batchGetDocs ("playlists", plIds, likedPls);
+        for (const auto& [_, plDoc] : likedPls)
+            pushPlaylist (plDoc);
+    }
+
+    auto* tracksObj = new juce::DynamicObject();
+    if (! neededTrackSlugs.empty())
+    {
+        std::vector<juce::String> slugList (neededTrackSlugs.begin(), neededTrackSlugs.end());
+        std::map<juce::String, juce::var> tracksBySlug;
+        batchGetDocs ("tracks", slugList, tracksBySlug);
+        for (const auto& [sl, trDoc] : tracksBySlug)
+            tracksObj->setProperty (juce::Identifier (sl), trDoc);
+    }
+
+    if (! likesQueryOk && ordersArr.isEmpty() && playlistsArr.isEmpty() && tracksObj->getProperties().isEmpty())
+        return false;
+
+    auto* resObj = new juce::DynamicObject();
+    if (profileVar.isObject())
+        resObj->setProperty ("profile", profileVar);
+    resObj->setProperty ("likes", juce::var (likesArr));
+    resObj->setProperty ("orders", juce::var (ordersArr));
+    resObj->setProperty ("playlists", juce::var (playlistsArr));
+    resObj->setProperty ("tracks", juce::var (tracksObj));
+    outSyncRes = juce::var (resObj);
+    return true;
+}
+
 // Syncs user's vibez.audio Likes & Purchased tracks/playlists into ~/Documents/mixx/mixx Likes/
 // - Subfolders match the vibez Likes page: All, Tracks, Playlists, Albums, EPs, Collections
 // - Only includes posts/tracks/playlists available for free download OR purchased by the user
@@ -436,10 +749,56 @@ inline void syncAsync (std::function<void()> onDone)
     auto sess = vibezapi::loadSession();
     rootFolder(); // ensure folder structure exists immediately
     const auto token = vibezapi::bearerToken (sess);
-    if (! sess.signedIn || token.isEmpty())
+    if (! sess.signedIn || (token.isEmpty() && sess.uid.isEmpty()))
         return;
 
-    std::thread ([sess = std::move (sess), token, onDone = std::move (onDone)] () mutable {
+    struct SyncState
+    {
+        std::mutex mtx;
+        bool inFlight = false;
+        std::vector<std::function<void()>> waiters;
+    };
+    static SyncState syncState;
+    {
+        std::lock_guard<std::mutex> lk (syncState.mtx);
+        if (onDone)
+            syncState.waiters.push_back (std::move (onDone));
+        if (syncState.inFlight)
+            return;
+        syncState.inFlight = true;
+    }
+
+    std::thread ([sess = std::move (sess), token] () mutable {
+        struct InFlightReset
+        {
+            SyncState& st;
+            ~InFlightReset()
+            {
+                std::lock_guard<std::mutex> lk (st.mtx);
+                st.inFlight = false;
+                st.waiters.clear();
+            }
+        } resetGuard { syncState };
+
+        auto notifyWaiters = [&] (bool finalPass) {
+            std::vector<std::function<void()>> cbs;
+            {
+                std::lock_guard<std::mutex> lk (syncState.mtx);
+                if (finalPass)
+                {
+                    cbs = std::move (syncState.waiters);
+                    syncState.waiters.clear();
+                }
+                else
+                {
+                    cbs = syncState.waiters;
+                }
+            }
+            for (auto& cb : cbs)
+                if (cb)
+                    juce::MessageManager::callAsync (cb);
+        };
+
         const auto base = rootFolder();
         const auto allDir = base.getChildFile ("All");
         const auto tracksDir = base.getChildFile ("Tracks");
@@ -449,7 +808,12 @@ inline void syncAsync (std::function<void()> onDone)
         const auto collectionsDir = base.getChildFile ("Collections");
 
         juce::var syncRes;
-        if (vibezapi::postApi (vibezapi::apiUrl ("/api/mixx/likes/sync"), token, {}, syncRes).failed() || ! syncRes.isObject())
+        bool gotSync = false;
+        if (sess.secret.isNotEmpty() && token.isNotEmpty())
+            gotSync = vibezapi::postApi (vibezapi::apiUrl ("/api/mixx/likes/sync"), token, {}, syncRes).wasOk() && syncRes.isObject();
+        if (! gotSync)
+            gotSync = fetchSyncDataFromFirestore (sess, syncRes) && syncRes.isObject();
+        if (! gotSync)
             return;
 
         // 1. User's paid orders
@@ -684,6 +1048,7 @@ inline void syncAsync (std::function<void()> onDone)
 
         std::map<juce::String, juce::File> downloadedAudio, downloadedStems;
         auto* licenseMetaObj = new juce::DynamicObject();
+        juce::var licenseMetaVar (licenseMetaObj);
         auto recordLicenseMeta = [&] (const juce::String& fileName, const TrackData& td) {
             auto* info = new juce::DynamicObject();
             if (td.bought)
@@ -828,8 +1193,125 @@ inline void syncAsync (std::function<void()> onDone)
             const auto ext = extensionForUrl (td.audioUrl, ".mp3");
             return (safeBase + ext).toLowerCase();
         };
-        bool changed = false;
+
+        auto flushLicensesJson = [&] (bool finalPass, bool& changedFlag) {
+            const auto licFile = base.getChildFile (".licenses.json");
+            auto* mergedObj = new juce::DynamicObject();
+            for (const auto& kv : licenseMetaObj->getProperties())
+                mergedObj->setProperty (kv.name, kv.value);
+
+            auto existing = juce::JSON::parse (licFile);
+            if (auto* exObj = existing.getDynamicObject())
+            {
+                const auto gRoot = base.getChildFile ("Genres");
+                std::set<juce::String> preservedFiles;
+                std::vector<juce::File> preserveDirs = { purchasedDir, gRoot };
+                if (! finalPass)
+                {
+                    preserveDirs.push_back (allDir);
+                    preserveDirs.push_back (tracksDir);
+                }
+                for (const auto& dir : preserveDirs)
+                    if (dir.isDirectory())
+                        for (const auto& e : juce::RangedDirectoryIterator (dir, true, "*", juce::File::findFiles))
+                            preservedFiles.insert (e.getFile().getFileName().toLowerCase());
+                for (const auto& kv : exObj->getProperties())
+                    if (! mergedObj->hasProperty (kv.name) && preservedFiles.count (kv.name.toString().toLowerCase()) > 0)
+                        mergedObj->setProperty (kv.name, kv.value);
+            }
+            const juce::var metaVar (mergedObj);
+            const auto jsonText = juce::JSON::toString (metaVar, false);
+            if (licFile.loadFileAsString() != jsonText)
+            {
+                licFile.replaceWithText (jsonText);
+                changedFlag = true;
+            }
+        };
+
+        auto flushRotationJson = [&] (bool& changedFlag) {
+            juce::Array<juce::var> rotFilesArr;
+            juce::Array<juce::var> rotSlugsArr;
+            std::set<juce::String> seenRotSlugs;
+            auto pushRotSlug = [&] (const juce::String& slug, bool requirePublic) {
+                if (slug.isEmpty() || ! seenRotSlugs.insert (slug).second)
+                    return;
+                auto it = trackCache.find (slug);
+                if (it == trackCache.end())
+                    return;
+                if (requirePublic && it->second.isPrivate)
+                    return;
+                auto df = downloadedAudio.find (slug);
+                if (df == downloadedAudio.end() || ! df->second.existsAsFile())
+                    return;
+                rotFilesArr.add (df->second.getFileName());
+                rotSlugsArr.add (slug);
+            };
+            for (const auto& s : recentSlugs)
+                pushRotSlug (s, true);
+            for (const auto& le : likedEntries)
+                pushRotSlug (le.slug, true);
+            for (const auto& [slug, _] : purchased)
+                pushRotSlug (slug, false);
+            for (const auto& le : likedEntries)
+                pushRotSlug (le.slug, false);
+
+            // Genre affinity strictly from the user's liked / recent / purchased tracks
+            auto* likedGenresObj = new juce::DynamicObject();
+            std::map<juce::String, int> gCounts;
+            auto countTrackGenres = [&] (const TrackData& td, int weight) {
+                if (td.genre.isNotEmpty())
+                    gCounts[td.genre.toLowerCase().trim()] += weight;
+                for (const auto& tag : td.tags)
+                {
+                    const auto clean = tag.trimCharactersAtStart ("#").trim();
+                    if (clean.isNotEmpty())
+                        gCounts[clean] += 1;
+                }
+            };
+            for (const auto& le : likedEntries)
+                if (auto it = trackCache.find (le.slug); it != trackCache.end())
+                    countTrackGenres (it->second, 3);
+            for (const auto& s : recentSlugs)
+                if (auto it = trackCache.find (s); it != trackCache.end())
+                    countTrackGenres (it->second, 2);
+            for (const auto& [slug, _] : purchased)
+                if (auto it = trackCache.find (slug); it != trackCache.end())
+                    countTrackGenres (it->second, 2);
+            for (const auto& [gk, gv] : gCounts)
+                likedGenresObj->setProperty (juce::Identifier (gk), gv);
+
+            auto* rotRoot = new juce::DynamicObject();
+            rotRoot->setProperty ("rotation", juce::var (rotFilesArr));
+            rotRoot->setProperty ("slugs", juce::var (rotSlugsArr));
+            rotRoot->setProperty ("likedGenres", juce::var (likedGenresObj));
+            const auto rotFile = base.getChildFile (".rotation.json");
+            const auto rotText = juce::JSON::toString (juce::var (rotRoot), false);
+            if (rotFile.loadFileAsString() != rotText)
+            {
+                rotFile.replaceWithText (rotText);
+                changedFlag = true;
+            }
+        };
+
+        std::vector<juce::String> orderedSlugs;
+        std::set<juce::String> queuedSlugs;
+        auto enqueueSlug = [&] (const juce::String& sl) {
+            if (sl.isNotEmpty() && queuedSlugs.insert (sl).second)
+                orderedSlugs.push_back (sl);
+        };
+        for (const auto& s : recentSlugs)
+            enqueueSlug (s);
+        for (const auto& le : likedEntries)
+            enqueueSlug (le.slug);
+        for (const auto& [slug, _] : purchased)
+            enqueueSlug (slug);
         for (const auto& slug : allSlugs)
+            enqueueSlug (slug);
+
+        bool changed = false;
+        int earlyRotationReady = 0;
+        bool earlyNotified = false;
+        for (const auto& slug : orderedSlugs)
         {
             if (const auto* td = ensureTrack (slug))
             {
@@ -842,6 +1324,17 @@ inline void syncAsync (std::function<void()> onDone)
                     if (td->bought)
                         placeTrackInto (*td, purchasedDir);
                     changed = true;
+                    if ((! td->isPrivate || td->bought) && downloadedAudio.count (slug) > 0)
+                    {
+                        ++earlyRotationReady;
+                        if (! earlyNotified && earlyRotationReady >= 3)
+                        {
+                            flushLicensesJson (false, changed);
+                            flushRotationJson (changed);
+                            notifyWaiters (false);
+                            earlyNotified = true;
+                        }
+                    }
                 }
             }
         }
@@ -993,100 +1486,12 @@ inline void syncAsync (std::function<void()> onDone)
             pruneDir (allDir, validAllNames);
         }
 
-        {
-            const auto licFile = base.getChildFile (".licenses.json");
-            auto existing = juce::JSON::parse (licFile);
-            if (auto* exObj = existing.getDynamicObject())
-            {
-                // Only preserve entries whose files still exist in Genres/ or Purchased/ (avoid zombie deleted/private entries)
-                const auto gRoot = base.getChildFile ("Genres");
-                std::set<juce::String> existingGenreOrPurchased;
-                for (const auto& dir : { purchasedDir, gRoot })
-                    if (dir.isDirectory())
-                        for (const auto& e : juce::RangedDirectoryIterator (dir, true, "*", juce::File::findFiles))
-                            existingGenreOrPurchased.insert (e.getFile().getFileName().toLowerCase());
-                for (const auto& kv : exObj->getProperties())
-                    if (! licenseMetaObj->hasProperty (kv.name) && existingGenreOrPurchased.count (kv.name.toString().toLowerCase()) > 0)
-                        licenseMetaObj->setProperty (kv.name, kv.value);
-            }
-            const juce::var metaVar (licenseMetaObj);
-            const auto jsonText = juce::JSON::toString (metaVar, false);
-            if (licFile.loadFileAsString() != jsonText)
-            {
-                licFile.replaceWithText (jsonText);
-                changed = true;
-            }
-        }
+        // 4. Write final .licenses.json & .rotation.json matching vibez.audio Home
+        flushLicensesJson (true, changed);
+        flushRotationJson (changed);
 
-        // 4. Write account rotation order (.rotation.json) matching vibez.audio Home:
-        //    recent plays -> newest-liked public tracks -> saved/purchased tracks, plus liked genre counts.
-        {
-            juce::Array<juce::var> rotFilesArr;
-            juce::Array<juce::var> rotSlugsArr;
-            std::set<juce::String> seenRotSlugs;
-            auto pushRotSlug = [&] (const juce::String& slug, bool requirePublic) {
-                if (slug.isEmpty() || ! seenRotSlugs.insert (slug).second)
-                    return;
-                auto it = trackCache.find (slug);
-                if (it == trackCache.end())
-                    return;
-                if (requirePublic && it->second.isPrivate)
-                    return;
-                auto df = downloadedAudio.find (slug);
-                if (df == downloadedAudio.end() || ! df->second.existsAsFile())
-                    return;
-                rotFilesArr.add (df->second.getFileName());
-                rotSlugsArr.add (slug);
-            };
-            for (const auto& s : recentSlugs)
-                pushRotSlug (s, true);
-            for (const auto& le : likedEntries)
-                pushRotSlug (le.slug, true);
-            for (const auto& [slug, _] : purchased)
-                pushRotSlug (slug, false);
-            for (const auto& le : likedEntries)
-                pushRotSlug (le.slug, false);
-
-            // Genre affinity strictly from the user's liked / recent / purchased tracks
-            auto* likedGenresObj = new juce::DynamicObject();
-            std::map<juce::String, int> gCounts;
-            auto countTrackGenres = [&] (const TrackData& td, int weight) {
-                if (td.genre.isNotEmpty())
-                    gCounts[td.genre.toLowerCase().trim()] += weight;
-                for (const auto& tag : td.tags)
-                {
-                    const auto clean = tag.trimCharactersAtStart ("#").trim();
-                    if (clean.isNotEmpty())
-                        gCounts[clean] += 1;
-                }
-            };
-            for (const auto& le : likedEntries)
-                if (auto it = trackCache.find (le.slug); it != trackCache.end())
-                    countTrackGenres (it->second, 3);
-            for (const auto& s : recentSlugs)
-                if (auto it = trackCache.find (s); it != trackCache.end())
-                    countTrackGenres (it->second, 2);
-            for (const auto& [slug, _] : purchased)
-                if (auto it = trackCache.find (slug); it != trackCache.end())
-                    countTrackGenres (it->second, 2);
-            for (const auto& [gk, gv] : gCounts)
-                likedGenresObj->setProperty (juce::Identifier (gk), gv);
-
-            auto* rotRoot = new juce::DynamicObject();
-            rotRoot->setProperty ("rotation", juce::var (rotFilesArr));
-            rotRoot->setProperty ("slugs", juce::var (rotSlugsArr));
-            rotRoot->setProperty ("likedGenres", juce::var (likedGenresObj));
-            const auto rotFile = base.getChildFile (".rotation.json");
-            const auto rotText = juce::JSON::toString (juce::var (rotRoot), false);
-            if (rotFile.loadFileAsString() != rotText)
-            {
-                rotFile.replaceWithText (rotText);
-                changed = true;
-            }
-        }
-
-        if (changed && onDone)
-            juce::MessageManager::callAsync (std::move (onDone));
+        if (changed || ! earlyNotified)
+            notifyWaiters (true);
     }).detach();
 }
 

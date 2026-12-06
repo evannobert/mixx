@@ -4534,6 +4534,7 @@ public:
         {
             if (! signedIn)
             {
+                lastAutoSyncedUid.clear();
                 const auto gRoot = vibezlikes::genresRootFolder();
                 juce::Array<juce::File> pubTracks;
                 std::set<juce::String> seenPub;
@@ -4718,6 +4719,18 @@ public:
             if (rotFiles.size() < 3)
                 for (const auto& f : collectAudioFiles (purchasedDir, 6))
                     addRotFile (f);
+            if (rotFiles.isEmpty())
+            {
+                const auto curUid = vibezapi::loadSession().uid;
+                if (curUid.isNotEmpty() && lastAutoSyncedUid != curUid)
+                {
+                    lastAutoSyncedUid = curUid;
+                    vibezlikes::syncAsync ([safe = juce::Component::SafePointer<CoverShelf> (this)] {
+                        if (safe != nullptr && safe->isVibezMode())
+                            safe->rebuildVibezPage (false);
+                    });
+                }
+            }
 
             // Fit ALL 4 Home sections (Your rotation + Genres you like + From your likes + Create) flush from padX to viewW - padX!
             const int totalCards = rotFiles.size() + 4 + 9 + 1;
@@ -4770,7 +4783,6 @@ public:
                 struct LikeCat { const char* dir; const char* label; juce::uint32 col; juce::juce_wchar icon; };
                 static constexpr LikeCat cats[] = {
                     { "All",         "All",         0xfff43f5e, 0xe87d }, // heart
-                    { "Purchased",   "Purchased",   0xff00e5a0, 0xe8cb }, // shopping_bag
                     { "Tracks",      "Tracks",      0xff00e5a0, 0xe405 }, // music_note
                     { "Playlists",   "Playlists",   0xff38bdf8, 0xe03d }, // queue_music
                     { "Albums",      "Albums",      0xffa855f7, 0xe019 }, // album
@@ -4778,6 +4790,7 @@ public:
                     { "Collections", "Collections", 0xff2dd4bf, 0xe53b }, // layers
                     { "Packs",       "Packs",       0xffec4899, 0xe149 }, // archive / inventory
                     { "Kits",        "Kits",        0xff84cc16, 0xe1b8 }, // graphic_eq
+                    { "Purchased",   "Purchased",   0xff00e5a0, 0xe8cb }, // shopping_bag
                 };
                 for (const auto& cat : cats)
                 {
@@ -4846,7 +4859,6 @@ public:
             struct LibCat { const char* dir; juce::uint32 col; juce::juce_wchar icon; };
             static constexpr LibCat cats[] = {
                 { "All",         0xfff43f5e, 0xe87d },
-                { "Purchased",   0xff00e5a0, 0xe8cb },
                 { "Tracks",      0xff00e5a0, 0xe405 },
                 { "Playlists",   0xff38bdf8, 0xe03d },
                 { "Albums",      0xffa855f7, 0xe019 },
@@ -4854,6 +4866,7 @@ public:
                 { "Collections", 0xff2dd4bf, 0xe53b },
                 { "Packs",       0xffec4899, 0xe149 },
                 { "Kits",        0xff84cc16, 0xe1b8 },
+                { "Purchased",   0xff00e5a0, 0xe8cb },
             };
             const int rows = 2;
             const int rowGap = 8;
@@ -6703,6 +6716,7 @@ private:
     int vibezAllGenresX = 0;
     juce::int64 vibezGenreSeed = 0;
     juce::String vibezActiveTag;
+    juce::String lastAutoSyncedUid;
     std::set<juce::String> vibezSyncedGenres;
     int selectedIdx = -1, hoverIdx = -1, hoverBadgeIdx = -1, dragCandidate = -1;
     bool searchMode = false;
@@ -8148,7 +8162,7 @@ void BrowserComponent::rebuildTree()
         {
             auto likesFolder = FileTree::makeFolder (vRoot, tr ("Likes"), juce::Colour (0xfff43f5e));
             likesFolder->loaded = true;
-            for (const char* sub : { "All", "Purchased", "Tracks", "Playlists", "Albums", "EPs", "Collections", "Packs", "Kits" })
+            for (const char* sub : { "All", "Tracks", "Playlists", "Albums", "EPs", "Collections", "Packs", "Kits", "Purchased" })
             {
                 const auto dir = vRoot.getChildFile (sub);
                 dir.createDirectory();

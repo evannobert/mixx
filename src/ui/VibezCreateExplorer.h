@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <atomic>
 #include <functional>
+#include <mutex>
 #include <thread>
 #include <vector>
 #if JUCE_MAC
@@ -198,6 +199,185 @@ inline juce::Result postApi (const juce::String& url, const juce::String& secret
     if (code != 200 || ! out.isObject())
         return juce::Result::fail (out["error"].toString().isNotEmpty() ? out["error"].toString() : ("HTTP " + juce::String (code)));
     return juce::Result::ok();
+}
+
+inline juce::Result postApiAny (const juce::String& url, const juce::String& token, const juce::var& body, juce::var& out,
+                                int* outStatusCode = nullptr)
+{
+    int code = 0;
+    juce::String headers = "Content-Type: application/json\r\n";
+    if (token.isNotEmpty())
+        headers += "Authorization: Bearer " + token + "\r\n";
+    auto opts = juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inPostData)
+                    .withHttpRequestCmd ("POST")
+                    .withNumRedirectsToFollow (0)
+                    .withConnectionTimeoutMs (20000)
+                    .withStatusCode (&code)
+                    .withExtraHeaders (headers);
+    auto stream = juce::URL::createWithoutParsing (url).withPOSTData (jsonBody (body)).createInputStream (opts);
+    if (outStatusCode != nullptr)
+        *outStatusCode = code;
+    if (stream == nullptr)
+        return juce::Result::fail ("Could not reach service.");
+    juce::MemoryBlock bytes;
+    stream->readIntoMemoryBlock (bytes, 16 * 1024 * 1024);
+    out = juce::JSON::parse (juce::String::fromUTF8 ((const char*) bytes.getData(), (int) bytes.getSize()));
+    if (code < 200 || code >= 300 || (! out.isObject() && ! out.isArray()))
+        return juce::Result::fail (out["error"].toString().isNotEmpty() ? out["error"].toString() : ("HTTP " + juce::String (code)));
+    return juce::Result::ok();
+}
+
+inline bool isJwtExpiredOrSoon (const juce::String& jwt, juce::int64 leewaySec = 120)
+{
+    juce::StringArray parts;
+    parts.addTokens (jwt.trim(), ".", "");
+    if (parts.size() < 3)
+        return true;
+    auto b64 = parts[1].replaceCharacter ('-', '+').replaceCharacter ('_', '/');
+    while (b64.length() % 4 != 0)
+        b64 += "=";
+    juce::MemoryOutputStream out;
+    if (! juce::Base64::convertFromBase64 (out, b64))
+        return true;
+    const auto payload = juce::JSON::parse (juce::String::fromUTF8 ((const char*) out.getData(), (int) out.getDataSize()));
+    if (! payload.isObject())
+        return true;
+    const auto exp = (juce::int64) payload["exp"];
+    const auto nowSec = juce::Time::getCurrentTime().toMilliseconds() / 1000;
+    return exp <= 0 || exp <= nowSec + leewaySec;
+}
+
+inline juce::String fetchFirebaseWebApiKey()
+{
+    static std::mutex keyMtx;
+    static juce::String cachedKey;
+    {
+        std::lock_guard<std::mutex> lk (keyMtx);
+        if (cachedKey.isNotEmpty())
+            return cachedKey;
+    }
+
+    int code = 0;
+    auto opts = juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
+                    .withHttpRequestCmd ("GET")
+                    .withNumRedirectsToFollow (2)
+                    .withConnectionTimeoutMs (12000)
+                    .withStatusCode (&code);
+    auto stream = juce::URL::createWithoutParsing (apiUrl ("/firebase-client.js?v=100")).createInputStream (opts);
+    if (stream == nullptr || code < 200 || code >= 300)
+        return {};
+    juce::MemoryBlock bytes;
+    stream->readIntoMemoryBlock (bytes, 1024 * 1024);
+    const auto js = juce::String::fromUTF8 ((const char*) bytes.getData(), (int) bytes.getSize());
+
+    const int pos = js.indexOf ("apiKey");
+    if (pos < 0)
+        return {};
+    int idx = pos + 6;
+    while (idx < js.length() && (js[idx] == ' ' || js[idx] == '\t' || js[idx] == '\r' || js[idx] == '\n'))
+        ++idx;
+    if (idx >= js.length() || js[idx] != ':')
+        return {};
+    ++idx;
+    while (idx < js.length() && (js[idx] == ' ' || js[idx] == '\t' || js[idx] == '\r' || js[idx] == '\n'))
+        ++idx;
+    if (idx >= js.length())
+        return {};
+    const auto quote = js[idx];
+    if (quote != '"' && quote != '\'')
+        return {};
+    ++idx;
+    juce::String parsedKey;
+    while (idx < js.length() && js[idx] != quote)
+    {
+        const auto ch = js[idx];
+        if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_')
+            parsedKey << ch;
+        else
+            return {};
+        if (parsedKey.length() > 80)
+            return {};
+        ++idx;
+    }
+    if (idx >= js.length() || js[idx] != quote || parsedKey.length() < 20)
+        return {};
+
+    std::lock_guard<std::mutex> lk (keyMtx);
+    cachedKey = parsedKey;
+    return cachedKey;
+}
+
+inline bool ensureFreshIdToken (Session& s, bool forceRefresh = false)
+{
+    if (! s.signedIn || s.secret.isNotEmpty())
+        return s.signedIn;
+    if (! forceRefresh && s.idToken.isNotEmpty() && ! isJwtExpiredOrSoon (s.idToken))
+        return true;
+    if (s.refreshToken.isEmpty())
+        return s.idToken.isNotEmpty() && ! isJwtExpiredOrSoon (s.idToken, 0);
+
+    static std::mutex refreshMtx;
+    std::lock_guard<std::mutex> lk (refreshMtx);
+
+    // Check if another thread already refreshed and persisted a newer token for this user.
+    if (! forceRefresh)
+    {
+        const auto diskSess = loadSession();
+        if (diskSess.signedIn && diskSess.uid == s.uid && diskSess.idToken.isNotEmpty() && ! isJwtExpiredOrSoon (diskSess.idToken))
+        {
+            s.idToken = diskSess.idToken;
+            if (diskSess.refreshToken.isNotEmpty())
+                s.refreshToken = diskSess.refreshToken;
+            return true;
+        }
+    }
+
+    const auto apiKey = fetchFirebaseWebApiKey();
+    if (apiKey.isEmpty())
+        return false;
+
+    const auto tokenUrl = "https://securetoken.googleapis.com/v1/token?key=" + juce::URL::addEscapeChars (apiKey, true);
+    const auto postBody = "grant_type=refresh_token&refresh_token=" + juce::URL::addEscapeChars (s.refreshToken, true);
+    int code = 0;
+    auto opts = juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inPostData)
+                    .withHttpRequestCmd ("POST")
+                    .withNumRedirectsToFollow (0)
+                    .withConnectionTimeoutMs (15000)
+                    .withStatusCode (&code)
+                    .withExtraHeaders ("Content-Type: application/x-www-form-urlencoded\r\n");
+    auto stream = juce::URL::createWithoutParsing (tokenUrl).withPOSTData (postBody).createInputStream (opts);
+    if (stream == nullptr || code < 200 || code >= 300)
+        return false;
+
+    juce::MemoryBlock bytes;
+    stream->readIntoMemoryBlock (bytes, 512 * 1024);
+    const auto res = juce::JSON::parse (juce::String::fromUTF8 ((const char*) bytes.getData(), (int) bytes.getSize()));
+    if (! res.isObject())
+        return false;
+
+    const auto newIdToken = res["id_token"].toString().trim();
+    if (newIdToken.isEmpty())
+        return false;
+    s.idToken = newIdToken;
+    const auto newRefresh = res["refresh_token"].toString().trim();
+    if (newRefresh.isNotEmpty())
+        s.refreshToken = newRefresh;
+
+    const auto sf = sessionFile();
+    auto diskVar = juce::JSON::parse (sf);
+    auto* diskObj = diskVar.getDynamicObject();
+    if (diskObj == nullptr)
+    {
+        diskObj = new juce::DynamicObject();
+        diskVar = juce::var (diskObj);
+    }
+    diskObj->setProperty ("idToken", s.idToken);
+    if (s.refreshToken.isNotEmpty())
+        diskObj->setProperty ("refreshToken", s.refreshToken);
+    diskObj->setProperty ("seen", (double) juce::Time::getCurrentTime().toMilliseconds() / 1000.0);
+    sf.getParentDirectory().createDirectory();
+    sf.replaceWithText (juce::JSON::toString (diskVar, true));
+    return true;
 }
 
 inline juce::Result uploadStemsToPublicApi (const Session& sess, const juce::File& file, const juce::String& slug,

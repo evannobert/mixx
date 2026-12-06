@@ -174,8 +174,10 @@ inline void recordPreviewPlay (const juce::File& file)
     }
 
     const auto slug = info.slug;
-    const auto token = sess.idToken.isNotEmpty() ? sess.idToken : vibezapi::bearerToken (sess);
-    std::thread ([slug, token] {
+    std::thread ([slug, sess = vibezapi::Session (sess)] () mutable {
+        if (sess.signedIn)
+            vibezapi::ensureFreshIdToken (sess);
+        const auto token = sess.idToken.isNotEmpty() ? sess.idToken : vibezapi::bearerToken (sess);
         detail::postTrackPlay (slug, token);
     }).detach();
 }
@@ -302,8 +304,11 @@ inline void recordPlaylistInsert (const juce::File& file, const juce::String& pr
         return;
 
     const auto slug = info.slug;
-    std::thread ([slug, streamId, idTok, inFlightKey, doPlay, doDownload, doMonetized,
+    std::thread ([slug, streamId, sess = vibezapi::Session (sess), inFlightKey, doPlay, doDownload, doMonetized,
                   isStillInPlaylist = std::move (isStillInPlaylist)] () mutable {
+        if (sess.signedIn)
+            vibezapi::ensureFreshIdToken (sess);
+        const auto idTok = sess.idToken.isNotEmpty() ? sess.idToken : vibezapi::bearerToken (sess);
         struct InFlightGuard
         {
             juce::String key;
