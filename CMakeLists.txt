@@ -17,6 +17,10 @@ if(NOT MSVC)
     add_compile_options(-ffp-contract=off)
 endif()
 
+if(WIN32)
+    add_compile_definitions(NOMINMAX)
+endif()
+
 # mixx Guitar's exact engine (x87 arithmetic under its own control word): with GCC 15 at -O1 and above, inlining in this
 # file breaks it (some presets silent or NaN against the DLL goldens; Clang and GCC -O0 / -fno-inline are exact; root
 # cause not isolated, REA round 117). Linux GCC builds compile it without inlining (Slayer about 1.7x slower there).

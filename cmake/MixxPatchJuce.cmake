@@ -620,6 +620,10 @@ function(mixx_patch_juce_file file)
         lynx_juce_fix("Direct2D present pacing: counted presents" "mixx patch (round 190gv): counted for mixx_D2D_STATS (presents)"
             "        lynxDidWait = false; // mixx patch (round 190gv, fix 33): wait for the waitable object again|NL|"
             "        lynxDidWait = false; // mixx patch (round 190gv, fix 33): wait for the waitable object again|NL|        ++lynxD2DPresents;   // mixx patch (round 190gv): counted for mixx_D2D_STATS (presents)|NL|")
+    elseif(file MATCHES "juce_AudioPluginInstance.h$")
+        lynx_juce_fix("AudioPluginInstance Clang 22 layout constructor" "mixx patch (Clang 22): AudioProcessor no longer has a short[N][2] constructor"
+            "    template <size_t numLayouts>|NL|    AudioPluginInstance (const short channelLayoutList[numLayouts][2]) : AudioProcessor (channelLayoutList) {}"
+            "    // mixx patch (Clang 22): AudioProcessor no longer has a short[N][2] constructor|NL|    AudioPluginInstance (const std::initializer_list<const short[2]>& channelLayoutList) : AudioProcessor (channelLayoutList) {}")
     else()
         lynx_juce_fix("drop target search after an unused drop" "mixx patch (issue #11): a drop nobody took"
             "bool ComponentPeer::handleDragDrop (const ComponentPeer::DragInfo& info)|NL|{|NL|    handleDragMove (info);|NL|"
@@ -648,6 +652,7 @@ function(mixx_patch_juce juce_dir)
     mixx_patch_juce_file("${juce_dir}/modules/juce_graphics/native/juce_CoreGraphicsContext_mac.mm")
     mixx_patch_juce_file("${juce_dir}/modules/juce_graphics/native/juce_Direct2DImage_windows.cpp")
     mixx_patch_juce_file("${juce_dir}/modules/juce_graphics/fonts/juce_SimpleShapedText.cpp")
+    mixx_patch_juce_file("${juce_dir}/modules/juce_audio_processors/processors/juce_AudioPluginInstance.h")
     mixx_patch_juce_file("${juce_dir}/modules/juce_audio_processors/format_types/juce_VST3Common.h")
     mixx_patch_juce_file("${juce_dir}/modules/juce_audio_processors/format_types/juce_VST3PluginFormat.cpp")
     mixx_patch_juce_file("${juce_dir}/modules/juce_events/native/juce_Messaging_windows.cpp")

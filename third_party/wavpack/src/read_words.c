@@ -29,6 +29,10 @@
 
 #include "wavpack_local.h"
 
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
+
 #if defined (HAVE___BUILTIN_CTZ) || defined (_WIN64)
 #define USE_CTZ_OPTIMIZATION    // use ctz intrinsic (or Windows equivalent) to count trailing ones
 #elif defined(__WATCOMC__) && defined(__386__)
