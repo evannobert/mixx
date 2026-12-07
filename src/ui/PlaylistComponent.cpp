@@ -5915,6 +5915,45 @@ void PlaylistComponent::mouseDown (const juce::MouseEvent& e)
             repaint (0, headerHeight, headerWidth, getHeight() - headerHeight);
             return;
         }
+        // the Simple headers (round 184a), and the linked ones (round 190gz): right-clicking Volume or Pan opens its
+        // parameter menu (Create automation clip, Reset, Type value...)
+        if (const auto insert = simpleInsert (track); insert > 0 && flmods::popup (e.mods))
+        {
+            const auto p = e.getPosition();
+            const auto& song = engine.getSong();
+            if (insert < (int) song.mixer.size())
+            {
+                const auto trackName = juce::String::fromUTF8 (song.mixer[(std::size_t) insert].name.c_str());
+                if (trackVolume (track).expanded (0, 4).contains (p))
+                {
+                    auto spec = ui::faderSpec (trackName + " - " + tr ("Volume"), unityFader);
+                    spec.target = AutomationTarget { AutomationTargetKind::mixerVolume, insert };
+                    ui::showValueMenu (*this, &engine, spec, song.mixer[(std::size_t) insert].volume,
+                                       [this, insert] (double v) {
+                                           engine.editLevels ([insert, fv = (float) v] (Song& s) {
+                                               if (insert < (int) s.mixer.size())
+                                                   s.mixer[(std::size_t) insert].volume = fv;
+                                           });
+                                           repaint (0, tracksTop(), headerWidth, getHeight() - tracksTop());
+                                       });
+                    return;
+                }
+                if (trackPan (track).expanded (2).contains (p))
+                {
+                    auto spec = ui::panSpec (trackName + " - " + tr ("Pan"));
+                    spec.target = AutomationTarget { AutomationTargetKind::mixerPan, insert };
+                    ui::showValueMenu (*this, &engine, spec, song.mixer[(std::size_t) insert].pan,
+                                       [this, insert] (double v) {
+                                           engine.editLevels ([insert, fv = (float) v] (Song& s) {
+                                               if (insert < (int) s.mixer.size())
+                                                   s.mixer[(std::size_t) insert].pan = fv;
+                                           });
+                                           repaint (0, tracksTop(), headerWidth, getHeight() - tracksTop());
+                                       });
+                    return;
+                }
+            }
+        }
         // the Simple headers (round 184a), and the linked ones (round 190gz): M, S, volume, pan and "+FX" act on the
         // track's mixer insert
         if (const auto insert = simpleInsert (track); insert > 0 && ! flmods::popup (e.mods) && ! (! simpleHeaders && onLed && flmods::ctrl (e.mods)))
@@ -13936,6 +13975,24 @@ void PlaylistComponent::mouseDoubleClick (const juce::MouseEvent& e)
             repaint();
             return;
         }
+
+    if (! e.mods.isAltDown() && hit >= 0 && engine.getSong().playlist[(std::size_t) hit].kind == ClipKind::automation
+        && automationEditable (hit)
+        && automationBody (engine.getSong().playlist[(std::size_t) hit]).contains (e.position)
+        && automationPointAt (hit, e.getPosition()) < 0)
+    {
+        const auto& c = engine.getSong().playlist[(std::size_t) hit];
+        const auto body = automationBody (c);
+        AutomationPoint pt;
+        pt.tick = juce::jlimit<std::int64_t> (c.offset, c.offset + c.length,
+                                              snap (xToTick (e.x), ! e.mods.isAltDown()) - c.start + c.offset);
+        pt.value = juce::jlimit (0.0f, 1.0f, (body.getBottom() - (float) e.y) / juce::jmax (1.0f, body.getHeight()));
+        editCurve (hit, [pt, m = automationPointMemory()] (std::vector<AutomationPoint>& points) {
+            insertAutomationPoint (points, pt, m.mode, m.tension);
+        });
+        repaint();
+        return;
+    }
 
     openClipSource (hit, e.mods.isAltDown());
 }

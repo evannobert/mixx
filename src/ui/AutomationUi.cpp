@@ -1134,13 +1134,16 @@ void addAutomationClip (AudioEngine& engine, const AutomationTarget& target, con
     // mixx's placement (round 177b, REA FUN_01191a50): the time selection, else the playback position (Options › General
     // "Create automation clips at the playback position", Song mode) or the song start; the first free track
     const auto playTick = engine.getSong().mode == PlayMode::song ? (std::int64_t) engine.getTransport().positionTicks.load() : 0;
+    int placedTrack = 0;
     engine.editSong ([&] (Song& s) {
         const auto place = autoclipplace::forNewClip (s, autoclipplace::atPlayback(), playTick);
+        const auto clipLen = (! s.hasLoop() && s.playlist.empty()) ? std::max (place.length, s.barTicks() * 4) : place.length;
+        placedTrack = place.track;
 
         Automation a;
         a.name = name;
         a.target = target;
-        a.points = { { 0, value, 0.0f }, { place.length, value, 0.0f } };
+        a.points = { { 0, value, 0.0f }, { clipLen, value, 0.0f } };
         s.automations.push_back (std::move (a));
 
         Clip clip;
@@ -1148,9 +1151,11 @@ void addAutomationClip (AudioEngine& engine, const AutomationTarget& target, con
         clip.automation = (int) s.automations.size() - 1;
         clip.track = place.track;
         clip.start = place.start;
-        clip.length = place.length;
+        clip.length = clipLen;
         s.playlist.push_back (clip);
     });
+    ui::postHint ({ tr ("Automation clip created on Track {0}", { juce::String (placedTrack + 1) }),
+                    tr ("Right-click or double-click curve in Playlist to add points; drag points & handles to edit") }, 4000);
 }
 
 void createUnlinkedAutomationClip (AudioEngine& engine)
@@ -1734,6 +1739,9 @@ void addAutomationItem (juce::PopupMenu& menu, AudioEngine& engine, const Automa
 {
     if (headers)
         menu.addSectionHeader (tr ("Automation"));
+    menu.addItem (tr ("Create automation clip"), [&engine, target] { createAutomationClip (engine, target); });
+    if (autolanes::shown()) // round 177b: only while Playlist › Automation lanes is on (mixx's menu is unchanged otherwise)
+        menu.addItem (tr ("Automate in lane"), [&engine, target] { createAutomationLane (engine, target); });
     // (the tempo too, issue #86: "Edit events" as in FL; "Edit events in piano roll" is a mixx addition, FL greyed it in our tests)
     menu.addItem (tr ("Edit events in the pattern"), [&engine, target] { openEventEditor (engine, target); });
     if (onEditEventsInPianoRoll)
@@ -1751,18 +1759,6 @@ void addAutomationItem (juce::PopupMenu& menu, AudioEngine& engine, const Automa
     menu.addItem (tr ("Delete initial value"), initial >= 0, false, [&engine, target] {
         engine.editSong ([target] (Song& s) { s.removeInitialValue (target); });
     });
-    menu.addItem (tr ("Create automation clip"), [&engine, target] { createAutomationClip (engine, target); });
-    if (autolanes::shown()) // round 177b: only while Playlist › Automation lanes is on (mixx's menu is unchanged otherwise)
-        menu.addItem (tr ("Automate in lane"), [&engine, target] { createAutomationLane (engine, target); });
-    {
-        // mixx's "Edit automation clip..." (the clip that automates this control)
-        const auto& automations = engine.getSong().automations;
-        int clip = -1;
-        for (int a = 0; a < (int) automations.size(); ++a)
-            if (automations[(std::size_t) a].target == target && ! automations[(std::size_t) a].isLive())
-                clip = a;
-        menu.addItem (tr ("Edit automation clip..."), clip >= 0, false, [&engine, clip] { openAutomationEditor (engine, clip); });
-    }
     if (headers)
         menu.addSectionHeader (tr ("Remote control"));
     menu.addItem (tr ("Link to MIDI controller (move a knob on the controller)"), [&engine, target] {
