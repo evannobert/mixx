@@ -92,18 +92,22 @@ jobs:
       - name: Configure & Build Windows (x64)
         shell: pwsh
         run: |
-          if (Test-Path "C:\Program Files\LLVM\bin") {
+          $vsLlvm = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\Llvm\x64\bin\clang++.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($vsLlvm) {
+            $env:PATH = "$($vsLlvm.DirectoryName);$env:PATH"
+          } elseif (Test-Path "C:\Program Files\LLVM\bin") {
             $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
           }
           if (-not (Get-Command clang++ -ErrorAction SilentlyContinue)) {
             choco install llvm -y --no-progress
             $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
           }
+          $env:CXXFLAGS = "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"
           clang --version
           clang++ --version
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DMIXX_LTO=OFF
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_CXX_FLAGS="-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH" -DMIXX_LTO=OFF
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build build --target mixx
+          cmake --build build --target mixx -- -k 10
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Package Windows ZIP
