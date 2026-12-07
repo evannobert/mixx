@@ -92,7 +92,16 @@ jobs:
       - name: Configure & Build Windows (x64)
         shell: pwsh
         run: |
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMIXX_LTO=ON
+          if (Test-Path "C:\Program Files\LLVM\bin") {
+            $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
+          }
+          if (-not (Get-Command clang++ -ErrorAction SilentlyContinue)) {
+            choco install llvm -y --no-progress
+            $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
+          }
+          clang --version
+          clang++ --version
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DMIXX_LTO=OFF
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build build --target mixx
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
