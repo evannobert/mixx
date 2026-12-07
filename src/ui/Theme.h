@@ -91,6 +91,9 @@ void setPalette (const themes::Palette& palette); // the tokens only (ThemeSetti
 themes::Palette currentPalette();
 
 // --- typography ----------------------------------------------------------------------------------
+#ifdef small
+ #undef small
+#endif
 namespace type
 {
 inline constexpr float caption = 11.0f;  // grid numbers, small captions

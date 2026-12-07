@@ -26,6 +26,9 @@
 
 #if JUCE_WINDOWS
  #include <windows.h>
+ #ifdef small
+  #undef small
+ #endif
 #else
  #include <fcntl.h>
  #include <signal.h>

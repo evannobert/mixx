@@ -9,6 +9,9 @@
 
 #if JUCE_WINDOWS
  #include <windows.h>
+ #ifdef small
+  #undef small
+ #endif
 #endif
 
 #include "core/CrashReport.h"
