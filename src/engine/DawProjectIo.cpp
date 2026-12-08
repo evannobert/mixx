@@ -595,7 +595,7 @@ bool exportFile (const Song& song, const juce::File& destFile, const juce::Strin
 
     auto* appEl = projXml.createNewChildElement ("Application");
     appEl->setAttribute ("name", "mixx");
-    appEl->setAttribute ("version", "0.1.29");
+    appEl->setAttribute ("version", "0.1.30");
 
     auto* transportEl = projXml.createNewChildElement ("Transport");
     auto* tempoEl = transportEl->createNewChildElement ("Tempo");

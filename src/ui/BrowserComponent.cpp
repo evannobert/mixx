@@ -854,7 +854,7 @@ void showVibezPurchasePrompt (const juce::File& file, juce::Component* parent = 
     const auto title = info.trackTitle.isNotEmpty() ? info.trackTitle : fallbackTitle;
     const auto artist = info.trackArtist.isNotEmpty() ? info.trackArtist : fallbackArtist;
     const auto url = info.url.isNotEmpty() ? info.url : juce::String ("https://vibez.audio");
-   #if JUCE_WEB_BROWSER
+   #if MIXX_HAS_MODERN_WEBVIEW
     juce::Component::SafePointer<BrowserComponent> safeBrowser (browser);
     VibezPurchaseWindow::open (url, info.slug, title, artist, [safeBrowser] {
         // Re-sync purchased licenses when the purchase browser closes so newly bought tracks unlock automatically

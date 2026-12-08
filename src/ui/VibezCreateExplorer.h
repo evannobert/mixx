@@ -18,6 +18,14 @@
 #include <CoreGraphics/CGEventSource.h>
 #endif
 
+#ifndef MIXX_HAS_MODERN_WEBVIEW
+ #if JUCE_WEB_BROWSER && (! JUCE_WINDOWS || JUCE_USE_WIN_WEBVIEW2 || JUCE_USE_WIN_WEBVIEW2_WITH_STATIC_LINKING)
+  #define MIXX_HAS_MODERN_WEBVIEW 1
+ #else
+  #define MIXX_HAS_MODERN_WEBVIEW 0
+ #endif
+#endif
+
 namespace mixx
 {
 
@@ -247,14 +255,24 @@ inline bool isJwtExpiredOrSoon (const juce::String& jwt, juce::int64 leewaySec =
     return exp <= 0 || exp <= nowSec + leewaySec;
 }
 
+inline std::mutex& firebaseKeyMutex()
+{
+    static std::mutex mtx;
+    return mtx;
+}
+
+inline juce::String& firebaseKeyCache()
+{
+    static juce::String cached;
+    return cached;
+}
+
 inline juce::String fetchFirebaseWebApiKey()
 {
-    static std::mutex keyMtx;
-    static juce::String cachedKey;
     {
-        std::lock_guard<std::mutex> lk (keyMtx);
-        if (cachedKey.isNotEmpty())
-            return cachedKey;
+        std::lock_guard<std::mutex> lk (firebaseKeyMutex());
+        if (firebaseKeyCache().isNotEmpty())
+            return firebaseKeyCache();
     }
 
     int code = 0;
@@ -302,9 +320,191 @@ inline juce::String fetchFirebaseWebApiKey()
     if (idx >= js.length() || js[idx] != quote || parsedKey.length() < 20)
         return {};
 
-    std::lock_guard<std::mutex> lk (keyMtx);
-    cachedKey = parsedKey;
-    return cachedKey;
+    std::lock_guard<std::mutex> lk (firebaseKeyMutex());
+    firebaseKeyCache() = parsedKey;
+    return firebaseKeyCache();
+}
+
+inline juce::String cachedFirebaseWebApiKey()
+{
+    {
+        std::lock_guard<std::mutex> lk (firebaseKeyMutex());
+        if (firebaseKeyCache().isNotEmpty())
+            return firebaseKeyCache();
+    }
+    static std::once_flag initOnce;
+    std::call_once (initOnce, [] {
+        std::thread ([] { fetchFirebaseWebApiKey(); }).detach();
+    });
+    return {};
+}
+
+inline juce::String buildWebAuthSyncScript (const Session& sess)
+{
+    if (! sess.signedIn || sess.uid.isEmpty()
+        || (sess.refreshToken.isEmpty() && sess.idToken.isEmpty()))
+        return {};
+
+    auto* authObj = new juce::DynamicObject();
+    authObj->setProperty ("uid", sess.uid);
+    authObj->setProperty ("email", sess.email);
+    authObj->setProperty ("username", sess.username);
+    authObj->setProperty ("idToken", sess.idToken);
+    authObj->setProperty ("refreshToken", sess.refreshToken);
+    authObj->setProperty ("apiKey", cachedFirebaseWebApiKey());
+    const auto authJson = juce::JSON::toString (juce::var (authObj), false);
+
+    return R"JS(
+(function() {
+  if (!/(^|\.)vibez\.audio$/i.test(window.location.hostname)) return;
+  const mixxAuth = )JS" + authJson + R"JS(;
+  if (!mixxAuth || !mixxAuth.uid || (!mixxAuth.refreshToken && !mixxAuth.idToken)) return;
+
+  function decodeJwtExpMs(tok) {
+    try {
+      const parts = String(tok || '').split('.');
+      if (parts.length < 2) return Date.now() + 3000 * 1000;
+      let b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      while (b64.length % 4 !== 0) b64 += '=';
+      const claims = JSON.parse(atob(b64));
+      if (claims && typeof claims.exp === 'number' && claims.exp > 0)
+        return claims.exp * 1000;
+    } catch (_) {}
+    return Date.now() + 3000 * 1000;
+  }
+
+  function makeUserObj(apiKey) {
+    const nowStr = String(Date.now());
+    const disp = String(mixxAuth.username || (mixxAuth.email ? mixxAuth.email.split('@')[0] : '') || 'vibez');
+    const em = String(mixxAuth.email || '');
+    return {
+      uid: String(mixxAuth.uid),
+      email: em,
+      emailVerified: true,
+      displayName: disp,
+      isAnonymous: false,
+      providerData: [{
+        providerId: 'password',
+        uid: em || String(mixxAuth.uid),
+        displayName: disp,
+        email: em || null,
+        phoneNumber: null,
+        photoURL: null
+      }],
+      stsTokenManager: {
+        refreshToken: String(mixxAuth.refreshToken || ''),
+        accessToken: String(mixxAuth.idToken || ''),
+        expirationTime: decodeJwtExpMs(mixxAuth.idToken)
+      },
+      createdAt: nowStr,
+      lastLoginAt: nowStr,
+      apiKey: String(apiKey),
+      appName: '[DEFAULT]'
+    };
+  }
+
+  function seedAuthStorage(apiKey) {
+    if (!apiKey) return Promise.resolve();
+    const fKey = 'firebase:authUser:' + apiKey + ':[DEFAULT]';
+    const userObj = makeUserObj(apiKey);
+    try {
+      localStorage.setItem('__mixx_fb_apikey', apiKey);
+      localStorage.setItem('vibez:auth_epoch', '2026-11-15-v1');
+      const raw = localStorage.getItem(fKey);
+      let existingUid = '';
+      try { existingUid = raw ? (JSON.parse(raw).uid || '') : ''; } catch (_) {}
+      if (existingUid !== mixxAuth.uid)
+        localStorage.setItem(fKey, JSON.stringify(userObj));
+    } catch (_) {}
+
+    return new Promise((resolve) => {
+      try {
+        const req = indexedDB.open('firebaseLocalStorageDb', 1);
+        req.onupgradeneeded = (ev) => {
+          try {
+            const idb = ev.target.result;
+            if (!idb.objectStoreNames.contains('firebaseLocalStorage'))
+              idb.createObjectStore('firebaseLocalStorage', { keyPath: 'fbase_key' });
+          } catch (_) {}
+        };
+        req.onsuccess = (ev) => {
+          try {
+            const idb = ev.target.result;
+            if (!idb.objectStoreNames.contains('firebaseLocalStorage')) { resolve(); return; }
+            const tx = idb.transaction('firebaseLocalStorage', 'readwrite');
+            const store = tx.objectStore('firebaseLocalStorage');
+            const gReq = store.get(fKey);
+            gReq.onsuccess = () => {
+              try {
+                const res = gReq.result;
+                if (!res || !res.value || res.value.uid !== mixxAuth.uid)
+                  store.put({ fbase_key: fKey, value: userObj });
+              } catch (_) {}
+            };
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => resolve();
+            tx.onabort = () => resolve();
+          } catch (_) { resolve(); }
+        };
+        req.onerror = () => resolve();
+      } catch (_) { resolve(); }
+    });
+  }
+
+  try { localStorage.setItem('vibez:auth_epoch', '2026-11-15-v1'); } catch (_) {}
+  let initialKey = mixxAuth.apiKey || '';
+  if (!initialKey) {
+    try { initialKey = localStorage.getItem('__mixx_fb_apikey') || ''; } catch (_) {}
+  }
+  if (initialKey) {
+    try {
+      const fKey = 'firebase:authUser:' + initialKey + ':[DEFAULT]';
+      const curRaw = localStorage.getItem(fKey);
+      let curUid = '';
+      try { curUid = curRaw ? (JSON.parse(curRaw).uid || '') : ''; } catch (_) {}
+      if (curUid !== mixxAuth.uid)
+        localStorage.setItem(fKey, JSON.stringify(makeUserObj(initialKey)));
+    } catch (_) {}
+    seedAuthStorage(initialKey);
+  }
+
+  function startAuthHydrationWatch() {
+    let ticks = 0;
+    const authTimer = setInterval(() => {
+      ticks++;
+      const fb = window.vibezFirebase;
+      const cfgKey = (fb && fb.config && fb.config.apiKey) ? String(fb.config.apiKey) : '';
+      const activeKey = cfgKey || initialKey;
+      if (cfgKey) {
+        try { localStorage.setItem('__mixx_fb_apikey', cfgKey); } catch (_) {}
+      }
+      const u = (fb && typeof fb.getCurrentUser === 'function') ? fb.getCurrentUser() : null;
+      if (u && u.uid === mixxAuth.uid) {
+        try { sessionStorage.removeItem('__mixx_auth_sync_reloaded'); } catch (_) {}
+        clearInterval(authTimer);
+        return;
+      }
+      if (ticks >= 6 && activeKey) {
+        let reloadedUid = '';
+        try { reloadedUid = sessionStorage.getItem('__mixx_auth_sync_reloaded') || ''; } catch (_) {}
+        if (reloadedUid !== mixxAuth.uid) {
+          clearInterval(authTimer);
+          try { sessionStorage.setItem('__mixx_auth_sync_reloaded', mixxAuth.uid); } catch (_) {}
+          seedAuthStorage(activeKey).then(() => { window.location.reload(); });
+          return;
+        }
+      }
+      if (ticks >= 40)
+        clearInterval(authTimer);
+    }, 150);
+  }
+
+  if (document.readyState === 'loading')
+    document.addEventListener('DOMContentLoaded', startAuthHydrationWatch, { once: true });
+  else
+    startAuthHydrationWatch();
+})();
+)JS";
 }
 
 inline bool ensureFreshIdToken (Session& s, bool forceRefresh = false)
@@ -2322,7 +2522,7 @@ private:
     std::unique_ptr<HistoryCanvas> historyCanvas;
 };
 
-#if JUCE_WEB_BROWSER
+#if MIXX_HAS_MODERN_WEBVIEW
 class VibezCreateWebPanel final : public juce::Component
 {
 public:
@@ -2366,19 +2566,27 @@ public:
             b->setVisible (false);
 
         auto buildEmbedUserScript = [] () -> juce::String {
+            const auto sess = vibezapi::loadSession();
             const auto apiBaseJson = juce::JSON::toString (juce::var (vibezapi::apiBaseUrl()), false);
             const auto createUrlJson = juce::JSON::toString (juce::var (vibezapi::apiUrl ("/create")), false);
-            const auto authHdr = vibezapi::bearerToken (vibezapi::loadSession());
+            const auto authHdr = vibezapi::bearerToken (sess);
             const auto authHdrJson = juce::JSON::toString (juce::var (authHdr), false);
 
-            return R"JS(
+            return vibezapi::buildWebAuthSyncScript (sess) + R"JS(
 (function() {
   const mixxApiBase = )JS" + apiBaseJson + R"JS(;
   const mixxCreateUrl = )JS" + createUrlJson + R"JS(;
   const mixxBearerToken = )JS" + authHdrJson + R"JS(;
   // 1. Hide site header, audio progress bar, desktop/mobile media players, and tabbars — show ONLY Create (#screen)
   const css = `
-    #app-header, #audio-progress-bar, #desktop-player, #mobile-mini-player, #mobile-tabbar, .mobile-tabbar {
+    html body #app-header,
+    html body[data-page="desktop-app"] #app-header,
+    html body[data-phone-app] #app-header,
+    html body #audio-progress-bar,
+    html body #desktop-player,
+    html body #mobile-mini-player,
+    html body #mobile-tabbar,
+    html body .mobile-tabbar {
       display: none !important;
     }
     html, body {
@@ -2442,7 +2650,12 @@ public:
     }
   `;
   function injectStyle() {
-    if (document.getElementById('__mixx-embed-css')) return;
+    const existing = document.getElementById('__mixx-embed-css');
+    if (existing) {
+      if (document.head && existing.parentNode === document.head && document.head.lastElementChild !== existing)
+        document.head.appendChild(existing);
+      return;
+    }
     const s = document.createElement('style');
     s.id = '__mixx-embed-css';
     s.textContent = css;
@@ -3923,7 +4136,7 @@ public:
     {
         setUsingNativeTitleBar (true);
         getProperties().set ("lynxOwnKeys", true);
-       #if JUCE_WEB_BROWSER
+       #if MIXX_HAS_MODERN_WEBVIEW
         setContentOwned (new VibezCreateWebPanel (std::move (cb)), true);
        #else
         setContentOwned (new VibezCreateExplorer (std::move (cb)), true);
@@ -3947,7 +4160,7 @@ public:
     }
     void openCreateTab()
     {
-       #if JUCE_WEB_BROWSER
+       #if MIXX_HAS_MODERN_WEBVIEW
         if (auto* p = dynamic_cast<VibezCreateWebPanel*> (getContentComponent()))
             p->openCreateTab();
        #endif
@@ -3968,7 +4181,7 @@ private:
     }
 };
 
-#if JUCE_WEB_BROWSER
+#if MIXX_HAS_MODERN_WEBVIEW
 class VibezPurchaseWebPanel final : public juce::Component
 {
 public:
@@ -3985,17 +4198,26 @@ public:
             const auto apiBaseJson = juce::JSON::toString (juce::var (vibezapi::apiBaseUrl()), false);
             const auto bearerJson = juce::JSON::toString (juce::var (vibezapi::bearerToken (sess)), false);
             const juce::String targetJson = juce::JSON::toString (juce::var (targetObj), true);
+            const juce::String mixxSignedInStr = (sess.signedIn && sess.uid.isNotEmpty()) ? "true" : "false";
 
-            return R"JS(
+            return vibezapi::buildWebAuthSyncScript (sess) + R"JS(
 (function() {
   const mixxApiBase = )JS" + apiBaseJson + R"JS(;
   const mixxBearerToken = )JS" + bearerJson + R"JS(;
   const mixxTarget = )JS" + targetJson + R"JS(;
+  const mixxSignedIn = )JS" + mixxSignedInStr + R"JS(;
 
   // Hide top nav bar, left media player / Recommended sidebar, mobile tabbars, and floating cart button — Cart only!
   const css = `
-    #app-header, #audio-progress-bar, #desktop-player, #mobile-mini-player,
-    #mobile-tabbar, .mobile-tabbar, #floating-cart-btn {
+    html body #app-header,
+    html body[data-page="desktop-app"] #app-header,
+    html body[data-phone-app] #app-header,
+    html body #audio-progress-bar,
+    html body #desktop-player,
+    html body #mobile-mini-player,
+    html body #mobile-tabbar,
+    html body .mobile-tabbar,
+    html body #floating-cart-btn {
       display: none !important;
     }
     html, body {
@@ -4093,7 +4315,12 @@ public:
   `;
 
   function injectStyle() {
-    if (document.getElementById('__mixx-purchase-css')) return;
+    const existing = document.getElementById('__mixx-purchase-css');
+    if (existing) {
+      if (document.head && existing.parentNode === document.head && document.head.lastElementChild !== existing)
+        document.head.appendChild(existing);
+      return;
+    }
     const st = document.createElement('style');
     st.id = '__mixx-purchase-css';
     st.textContent = css;
@@ -4261,6 +4488,16 @@ public:
         return;
       }
 
+      const curUser = (window.vibezFirebase && typeof window.vibezFirebase.getCurrentUser === 'function')
+                        ? window.vibezFirebase.getCurrentUser() : null;
+      if (mixxSignedIn && !curUser && tries < 40) {
+        showLoader('Syncing account...');
+        return;
+      }
+      if (mixxSignedIn && curUser) {
+        showLoader('Loading cart...');
+      }
+
       if (!cartActivated) {
         switchToCartTab();
       }
@@ -4304,7 +4541,7 @@ public:
         addTriggerCount++;
         clickDelegateButton({ 'data-add-to-cart': slug });
       }
-      if (tries > 30) {
+      if (tries > 65) {
         hideLoader();
         clearInterval(timer);
       }

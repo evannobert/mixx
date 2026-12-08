@@ -17,10 +17,12 @@
 namespace mixx
 {
 
-#if JUCE_WEB_BROWSER && (! JUCE_WINDOWS || JUCE_USE_WIN_WEBVIEW2 || JUCE_USE_WIN_WEBVIEW2_WITH_STATIC_LINKING)
- #define MIXX_HAS_MODERN_WEBVIEW 1
-#else
- #define MIXX_HAS_MODERN_WEBVIEW 0
+#ifndef MIXX_HAS_MODERN_WEBVIEW
+ #if JUCE_WEB_BROWSER && (! JUCE_WINDOWS || JUCE_USE_WIN_WEBVIEW2 || JUCE_USE_WIN_WEBVIEW2_WITH_STATIC_LINKING)
+  #define MIXX_HAS_MODERN_WEBVIEW 1
+ #else
+  #define MIXX_HAS_MODERN_WEBVIEW 0
+ #endif
 #endif
 
 namespace vibezsocial
@@ -1815,13 +1817,20 @@ public:
         const auto targetUrlJson = juce::JSON::toString (juce::var (vibezapi::apiUrl (route)), false);
         const auto routeJson = juce::JSON::toString (juce::var (route), false);
         const auto tabJson = juce::JSON::toString (juce::var (dataTab), false);
-        const auto userScript = R"JS(
+        const auto userScript = vibezapi::buildWebAuthSyncScript (vibezapi::loadSession()) + R"JS(
 (function() {
   const mixxTargetUrl = )JS" + targetUrlJson + R"JS(;
   const mixxRoute = )JS" + routeJson + R"JS(;
   const mixxTab = )JS" + tabJson + R"JS(;
   const css = `
-    #app-header, #audio-progress-bar, #desktop-player, #mobile-mini-player, #mobile-tabbar, .mobile-tabbar {
+    html body #app-header,
+    html body[data-page="desktop-app"] #app-header,
+    html body[data-phone-app] #app-header,
+    html body #audio-progress-bar,
+    html body #desktop-player,
+    html body #mobile-mini-player,
+    html body #mobile-tabbar,
+    html body .mobile-tabbar {
       display: none !important;
     }
     html, body {
@@ -1856,7 +1865,12 @@ public:
     }
   `;
   function injectStyle() {
-    if (document.getElementById('__mixx-side-css')) return;
+    const existing = document.getElementById('__mixx-side-css');
+    if (existing) {
+      if (document.head && existing.parentNode === document.head && document.head.lastElementChild !== existing)
+        document.head.appendChild(existing);
+      return;
+    }
     const s = document.createElement('style');
     s.id = '__mixx-side-css';
     s.textContent = css;
