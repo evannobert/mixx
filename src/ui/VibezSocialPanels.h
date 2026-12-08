@@ -17,6 +17,12 @@
 namespace mixx
 {
 
+#if JUCE_WEB_BROWSER && (! JUCE_WINDOWS || JUCE_USE_WIN_WEBVIEW2 || JUCE_USE_WIN_WEBVIEW2_WITH_STATIC_LINKING)
+ #define MIXX_HAS_MODERN_WEBVIEW 1
+#else
+ #define MIXX_HAS_MODERN_WEBVIEW 0
+#endif
+
 namespace vibezsocial
 {
 inline juce::Colour bgMint()    { return juce::Colour (0xffebfaee); }
@@ -1043,6 +1049,14 @@ class VibezSignInPanel : public juce::Component
 public:
     std::function<void(const juce::String& username)> onSignedIn;
 
+    void prepareForShow (bool forceSignOut)
+    {
+        pendingSignOut = forceSignOut;
+        busy = false;
+        signInBtn.setEnabled (true);
+        statusLabel.setText ({}, juce::dontSendNotification);
+    }
+
     VibezSignInPanel()
     {
         addAndMakeVisible (emailEd);
@@ -1140,11 +1154,12 @@ private:
     juce::Rectangle<int> footerBounds() const { return { 28, getHeight() - 34, getWidth() - 56, 20 }; }
 
     bool busy = false;
+    bool pendingSignOut = false;
     std::shared_ptr<std::atomic<bool>> serverCancel;
     std::shared_ptr<juce::StreamingSocket> serverSocket;
     juce::TextEditor emailEd, passEd;
     vibezsocial::GoogleBtn signInBtn { 0xe668, "Sign in", true };
-    vibezsocial::GoogleBtn browserBtn { 0xe89e, "Sign in with vibez.audio" };
+    vibezsocial::GoogleBtn browserBtn { 0xe89e, "Continue in Browser (Google / vibez)" };
     juce::Label statusLabel;
 
     void stopCallbackServer()
@@ -1188,29 +1203,73 @@ private:
         statusLabel.setText ("Signing in to vibez.audio...", juce::dontSendNotification);
         const auto body = vibezsocial::obj ({
             { "email", email },
-            { "password", pw }
+            { "password", pw },
+            { "returnSecureToken", true }
         });
         passEd.clear();
         std::thread ([safe = juce::Component::SafePointer<VibezSignInPanel> (this), body, email] {
-            juce::var res;
-            const auto r = vibezapi::postApi (vibezapi::apiUrl ("/api/mixx/auth/login"), {}, body, res);
             juce::String uid, idToken, refreshToken, username, err;
-            const auto tok = res["token"].toString().isNotEmpty() ? res["token"].toString() : res["idToken"].toString();
-            if (r.wasOk() && res.isObject() && tok.isNotEmpty())
+            const auto apiKey = vibezapi::fetchFirebaseWebApiKey();
+            if (apiKey.isEmpty())
             {
-                uid = res["uid"].toString().isNotEmpty() ? res["uid"].toString() : res["localId"].toString();
-                idToken = tok;
-                refreshToken = res["refreshToken"].toString();
-                username = res["username"].toString().isNotEmpty()
-                               ? res["username"].toString()
-                               : (res["displayName"].toString().isNotEmpty()
-                                      ? res["displayName"].toString()
-                                      : email.upToFirstOccurrenceOf ("@", false, false));
-                writeSession (uid, email, username, idToken, refreshToken);
+                err = "Could not reach vibez.audio. Try Continue in Browser.";
             }
             else
             {
-                err = r.getErrorMessage().isNotEmpty() ? r.getErrorMessage() : "Invalid email or password.";
+                const auto authUrl = "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key="
+                                   + juce::URL::addEscapeChars (apiKey, true);
+                juce::var res;
+                const auto r = vibezapi::postApiAny (authUrl, {}, body, res);
+                const auto tok = res["idToken"].toString();
+                if (r.wasOk() && res.isObject() && tok.isNotEmpty())
+                {
+                    uid = res["localId"].toString();
+                    idToken = tok;
+                    refreshToken = res["refreshToken"].toString();
+                    if (uid.isNotEmpty())
+                    {
+                        juce::var prof;
+                        const auto profUrl = "https://firestore.googleapis.com/v1/projects/vibez-73/databases/(default)/documents/profiles/"
+                                           + juce::URL::addEscapeChars (uid, true);
+                        if (vibezapi::getApi (profUrl, idToken, prof).wasOk() && prof.isObject() && prof["fields"].isObject())
+                        {
+                            const auto& pf = prof["fields"];
+                            auto readStr = [&] (const char* k) -> juce::String {
+                                const auto v = pf[k];
+                                return v.isObject() ? v["stringValue"].toString().trim() : v.toString().trim();
+                            };
+                            auto h = readStr ("handle");
+                            if (h.startsWithChar ('@'))
+                                h = h.substring (1).trim();
+                            if (h.isEmpty())
+                                h = readStr ("username");
+                            if (h.isEmpty())
+                                h = readStr ("name");
+                            username = h;
+                        }
+                    }
+                    if (username.isEmpty())
+                        username = res["displayName"].toString().isNotEmpty()
+                                       ? res["displayName"].toString()
+                                       : email.upToFirstOccurrenceOf ("@", false, false);
+                    writeSession (uid, email, username, idToken, refreshToken);
+                }
+                else
+                {
+                    const auto code = (res.isObject() && res["error"].isObject())
+                                          ? res["error"]["message"].toString().trim()
+                                          : r.getErrorMessage();
+                    if (code.contains ("INVALID_LOGIN_CREDENTIALS") || code.contains ("INVALID_PASSWORD") || code.contains ("EMAIL_NOT_FOUND"))
+                        err = "Invalid email or password.";
+                    else if (code.contains ("INVALID_EMAIL"))
+                        err = "Enter a valid email address.";
+                    else if (code.contains ("USER_DISABLED"))
+                        err = "This account is disabled.";
+                    else if (code.contains ("TOO_MANY_ATTEMPTS_TRY_LATER"))
+                        err = "Too many attempts. Try again shortly or use Browser.";
+                    else
+                        err = code.isNotEmpty() ? code : "Could not sign in. Try Continue in Browser.";
+                }
             }
             juce::MessageManager::callAsync ([safe, username, err] {
                 if (safe == nullptr) return;
@@ -1253,7 +1312,12 @@ private:
         serverCancel = cancel;
         serverSocket = sock;
         const auto state = juce::Uuid().toString();
-        const auto connectUrl = vibezapi::apiUrl ("/mixx/connect?port=" + juce::String (port) + "&state=" + state);
+        auto connectUrl = vibezapi::apiUrl ("/mixx/connect?port=" + juce::String (port) + "&state=" + state);
+        if (pendingSignOut)
+        {
+            connectUrl += "&signout=1";
+            pendingSignOut = false;
+        }
         statusLabel.setText ("Finish signing in on vibez.audio in your browser...", juce::dontSendNotification);
         juce::URL::createWithoutParsing (connectUrl).launchInDefaultBrowser();
 
@@ -1391,7 +1455,7 @@ public:
     {
         setInterceptsMouseClicks (true, true);
         setWantsKeyboardFocus (true);
-       #if JUCE_WEB_BROWSER
+       #if MIXX_HAS_MODERN_WEBVIEW
         auto opts = juce::WebBrowserComponent::Options {}
                         .withNativeIntegrationEnabled()
                         .withEventListener ("mixxAuthSuccess", [this] (const juce::var& payload) {
@@ -1409,6 +1473,7 @@ public:
             setVisible (false);
             if (onUnlocked) onUnlocked (user);
         };
+        startAuthSession();
        #endif
         addAndMakeVisible (dismissBtn);
         dismissBtn.onClick = [this] { dismissGate(); };
@@ -1431,8 +1496,8 @@ public:
 
     void startAuthSession()
     {
-       #if JUCE_WEB_BROWSER
         const bool forceSignOut = pendingWebSignOut().exchange (false);
+       #if MIXX_HAS_MODERN_WEBVIEW
         stopCallbackServer();
 
         auto sock = std::make_shared<juce::StreamingSocket>();
@@ -1554,6 +1619,8 @@ public:
                 url += "&signout=1";
             web->goToURL (url);
         }
+       #else
+        card.prepareForShow (forceSignOut);
        #endif
     }
 
@@ -1588,7 +1655,7 @@ public:
                                                  juce::Colour (0xffeefaf2), (float) getWidth(), (float) getHeight(), false));
         g.fillAll();
 
-       #if ! JUCE_WEB_BROWSER
+       #if ! MIXX_HAS_MODERN_WEBVIEW
         const auto box = cardBounds().toFloat();
         g.setColour (juce::Colour (0x160f1712));
         g.fillRoundedRectangle (box.translated (0.0f, 6.0f), 14.0f);
@@ -1599,7 +1666,7 @@ public:
 
     void resized() override
     {
-       #if JUCE_WEB_BROWSER
+       #if MIXX_HAS_MODERN_WEBVIEW
         if (web != nullptr)
             web->setBounds (getLocalBounds());
        #else
@@ -1678,7 +1745,7 @@ private:
             onUnlocked (username);
     }
 
-   #if JUCE_WEB_BROWSER
+   #if MIXX_HAS_MODERN_WEBVIEW
     class LoginWebView final : public juce::WebBrowserComponent
     {
     public:
@@ -1744,7 +1811,7 @@ public:
                 onClose();
         };
 
-       #if JUCE_WEB_BROWSER
+       #if MIXX_HAS_MODERN_WEBVIEW
         const auto targetUrlJson = juce::JSON::toString (juce::var (vibezapi::apiUrl (route)), false);
         const auto routeJson = juce::JSON::toString (juce::var (route), false);
         const auto tabJson = juce::JSON::toString (juce::var (dataTab), false);
@@ -1842,15 +1909,17 @@ public:
         web->goToURL (vibezapi::apiUrl (route));
        #else
         addAndMakeVisible (fallbackLabel);
-        fallbackLabel.setText ("Web view unavailable. Use Browser button to open vibez.audio.", juce::dontSendNotification);
+        fallbackLabel.setText ("Open " + title + " in your browser to view live vibez.audio updates.", juce::dontSendNotification);
         fallbackLabel.setJustificationType (juce::Justification::centred);
         fallbackLabel.setColour (juce::Label::textColourId, vibezsocial::inkDark());
+        openBrowserCardBtn.onClick = [this] { juce::URL (vibezapi::apiUrl (route)).launchInDefaultBrowser(); };
+        addAndMakeVisible (openBrowserCardBtn);
        #endif
     }
 
     void refreshNow()
     {
-       #if JUCE_WEB_BROWSER
+       #if MIXX_HAS_MODERN_WEBVIEW
         if (web != nullptr)
         {
             web->evaluateJavascript (
@@ -1883,16 +1952,19 @@ public:
         closeBtn.setBounds (hdr.removeFromRight (28).reduced (2, 4));
         browserBtn.setBounds (hdr.removeFromRight (28).reduced (2, 4));
         refreshBtn.setBounds (hdr.removeFromRight (28).reduced (2, 4));
-       #if JUCE_WEB_BROWSER
+       #if MIXX_HAS_MODERN_WEBVIEW
         if (web != nullptr)
             web->setBounds (b.withTrimmedLeft (1));
        #else
-        fallbackLabel.setBounds (b.reduced (16));
+        auto area = b.reduced (24);
+        const int cy = area.getCentreY();
+        fallbackLabel.setBounds (area.getX(), cy - 42, area.getWidth(), 36);
+        openBrowserCardBtn.setBounds (area.getCentreX() - 105, cy + 4, 210, 38);
        #endif
     }
 
 private:
-   #if JUCE_WEB_BROWSER
+   #if MIXX_HAS_MODERN_WEBVIEW
     class SideWebView final : public juce::WebBrowserComponent
     {
     public:
@@ -1908,6 +1980,7 @@ private:
     std::unique_ptr<SideWebView> web;
    #else
     juce::Label fallbackLabel;
+    vibezsocial::GoogleBtn openBrowserCardBtn { 0xe89e, "Open on vibez.audio", true };
    #endif
 
     juce::String title, route, dataTab;

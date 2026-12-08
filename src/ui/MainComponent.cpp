@@ -10285,6 +10285,12 @@ void MainComponent::VibezStrip::mouseDown (const juce::MouseEvent& e)
     if (gearRect.contains (p))      { if (onSettings) onSettings(); return; }
     if (profileRect.contains (p))
     {
+        if (! signedIn && ! e.mods.isPopupMenu())
+        {
+            if (onSignIn)
+                onSignIn();
+            return;
+        }
         auto addIconItem = [] (juce::PopupMenu& menu, const juce::String& label, juce::juce_wchar glyph, std::function<void()> fn) {
             juce::Image img (juce::Image::ARGB, 32, 32, true);
             {
