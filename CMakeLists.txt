@@ -6,7 +6,7 @@ cmake_minimum_required(VERSION 3.22)
 # macOS: Big Sur or newer (universal builds pass -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"); set before project()
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
 
-project(mixx VERSION 0.1.31 LANGUAGES C CXX)
+project(mixx VERSION 0.1.32 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -423,9 +423,9 @@ if(MIXX_BUILD_APP)
         ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/resources/vibez_mixx/vibez-icon.png"
         MICROPHONE_PERMISSION_ENABLED TRUE
         MICROPHONE_PERMISSION_TEXT "mixx records audio from your microphone or audio interface when you arm a track and press Record."
-        DOCUMENT_EXTENSIONS mixx dawproject mid
+        DOCUMENT_EXTENSIONS mixx dawproject mid flp als
         HARDENED_RUNTIME_ENABLED FALSE
-        PLIST_TO_MERGE "<plist><dict><key>CFBundleName</key><string>mixx</string><key>CFBundleDisplayName</key><string>mixx</string><key>LSMinimumSystemVersion</key><string>11.0</string><key>NSHighResolutionCapable</key><true/></dict></plist>")
+        PLIST_TO_MERGE "<plist><dict><key>CFBundleName</key><string>mixx</string><key>CFBundleDisplayName</key><string>mixx</string><key>LSMinimumSystemVersion</key><string>11.0</string><key>NSHighResolutionCapable</key><true/><key>NSDesktopFolderUsageDescription</key><string>mixx reads your projects, audio samples, and drum kits stored on the Desktop.</string><key>NSDocumentsFolderUsageDescription</key><string>mixx reads your projects, audio samples, and drum kits stored in Documents.</string><key>NSDownloadsFolderUsageDescription</key><string>mixx reads downloaded projects, stems, and samples from Downloads.</string><key>NSRemovableVolumesUsageDescription</key><string>mixx reads your projects and sample libraries from external drives.</string><key>NSNetworkVolumesUsageDescription</key><string>mixx reads your projects and sample libraries from network and cloud volumes.</string></dict></plist>")
 
     # ---------------------------------------------------------------------------
     # Clean layer separation:

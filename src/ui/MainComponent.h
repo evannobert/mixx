@@ -242,6 +242,7 @@ private:
     // The "Missing files" window (ui/MissingFilesDialog.h) for the current project; `afterOpening`: shown by opening a
     // project (only when something is missing; the FL import report follows it), else from the menu (always).
     void showMissingFiles (bool afterOpening);
+    void promptPermissionDeniedSamples (const std::vector<std::string>& blockedFiles, const juce::File& projectFile, bool isImport);
     void openSettings (int page); // ui/SettingsDialog.h SettingsPage: 0 Project, 1 Info, 2 Files, 3 General, 4 Audio, 5 MIDI
     void showPluginManager();
     void showShortcutManager();

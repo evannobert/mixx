@@ -373,7 +373,7 @@ juce::var handleCommand (AudioEngine& engine, PluginWindowBank& windows, const j
         auto* r = new juce::DynamicObject();
         r->setProperty ("ok", true);
         r->setProperty ("engine", "mixx-engine");
-        r->setProperty ("version", "0.1.31");
+        r->setProperty ("version", "0.1.32");
         r->setProperty ("license", "AGPL-3.0");
         return r;
     }
@@ -912,7 +912,7 @@ class MixxEngineApp final : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override { return "mixx-engine"; }
-    const juce::String getApplicationVersion() override { return "0.1.31"; }
+    const juce::String getApplicationVersion() override { return "0.1.32"; }
     bool moreThanOneInstanceAllowed() override { return true; }
 
     void initialise (const juce::String&) override

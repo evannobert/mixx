@@ -229,7 +229,7 @@ struct Ctx
             candidates.push_back (it->second);
         if (! rel.empty())
         {
-            if (type == 1 || type == 0)
+            if (type == 1 || type == 0 || type == 3)
                 candidates.push_back (joinPath (options.common.projectFolder, rel));
             for (const auto& root : options.libraryRoots)
                 candidates.push_back (joinPath (root, rel));
@@ -2379,7 +2379,7 @@ bool isAlsData (const std::uint8_t* data, std::size_t size)
     }
     else
         head.assign (data, data + std::min<std::size_t> (size, 512));
-    return head.find ("<Session") != std::string::npos;
+    return head.find ("<Ableton") != std::string::npos || head.find ("<Session") != std::string::npos;
 }
 
 namespace
@@ -2456,10 +2456,12 @@ std::optional<LiveDevicePreset> importLiveDevicePreset (const std::vector<std::u
     // [DATA, Live 12.4's Core Library] an .adv holds the device element right under <Session> (no SessionDevicePreset
     // wrapper); an .adg holds GroupDevicePreset/Device
     const auto root = doc.root();
-    auto preset = root.child ("SessionDevicePreset");
+    auto preset = root.child ("AbletonDevicePreset");
+    if (! preset)
+        preset = root.child ("SessionDevicePreset");
     if (! preset)
         preset = root.child ("GroupDevicePreset");
-    if (root.name() != "Session" || root.child ("LiveSet"))
+    if ((root.name() != "Ableton" && root.name() != "Session") || root.child ("LiveSet"))
         return fail ("not a Live device preset");
     const auto devices = preset ? preset.child ("Device").children() : root.children();
     if (devices.empty())
@@ -2519,7 +2521,7 @@ std::optional<Song> importAlsXml (const xml::Document& doc, const AlsImportOptio
             *error = why;
         return std::nullopt;
     };
-    if (root.name() != "Session" || ! root.child ("LiveSet"))
+    if ((root.name() != "Ableton" && root.name() != "Session") || ! root.child ("LiveSet"))
         return fail ("not a Live set");
     // Live 8 and later write MajorVersion 4 / 5; older sets are not XML at all
     if (const auto major = intOf (root.attr ("MajorVersion"), 0); major < 4)

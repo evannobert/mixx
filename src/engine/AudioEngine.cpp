@@ -77,6 +77,11 @@
  #include <pthread.h>
  #include <sched.h>
 #endif
+#if ! JUCE_WINDOWS
+ #include <cerrno>
+ #include <fcntl.h>
+ #include <unistd.h>
+#endif
 
 namespace mixx
 {
@@ -4424,7 +4429,7 @@ std::vector<std::string> liveLibraryRoots()
             roots.push_back (f.getFullPathName().toStdString());
     };
    #if JUCE_WINDOWS
-    const juce::File programData ("C:\\ProgramData\\Session");
+    const juce::File programData ("C:\\ProgramData\\Ableton");
    #elif JUCE_MAC
     const juce::File programData ("/Applications");
    #else
@@ -4433,6 +4438,7 @@ std::vector<std::string> liveLibraryRoots()
     if (programData.isDirectory())
     {
         auto installs = programData.findChildFiles (juce::File::findDirectories, false, "Live*");
+        installs.addArray (programData.findChildFiles (juce::File::findDirectories, false, "Ableton Live*"));
         std::sort (installs.begin(), installs.end(), [] (const juce::File& a, const juce::File& b) { return a.getFileName() > b.getFileName(); });
         for (const auto& install : installs)
         {
@@ -4440,13 +4446,31 @@ std::vector<std::string> liveLibraryRoots()
             add (install.getChildFile ("Contents").getChildFile ("App-Resources").getChildFile ("Core Library"));
         }
     }
-    const auto docs = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Session");
+    const auto docs = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Ableton");
     add (docs.getChildFile ("User Library"));
     add (docs.getChildFile ("Factory Packs"));
-    const auto music = juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Session");
+    const auto music = juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Ableton");
     add (music.getChildFile ("User Library"));
     add (music.getChildFile ("Factory Packs"));
     return roots;
+}
+
+bool isPermissionDeniedFile (const juce::File& file)
+{
+   #if ! JUCE_WINDOWS
+    if (! file.existsAsFile())
+        return false;
+    const int fd = ::open (file.getFullPathName().toRawUTF8(), O_RDONLY);
+    if (fd >= 0)
+    {
+        ::close (fd);
+        return false;
+    }
+    return errno == EPERM || errno == EACCES;
+   #else
+    juce::ignoreUnused (file);
+    return false;
+   #endif
 }
 } // namespace
 
@@ -4639,10 +4663,15 @@ void AudioEngine::prepareFlpImport (const juce::File& file, const std::map<std::
                 const auto t = std::chrono::steady_clock::now();
                 auto sample = library.load (juce::String::fromUTF8 (paths[i].c_str()));
                 loadtrace::add ("sample_decode", loadtrace::msSince (t));
+                const auto denied = sample == nullptr && isPermissionDeniedFile (platform::localFile (paths[i]));
                 {
                     const std::scoped_lock l (keep);
                     if (sample != nullptr)
                         out.decoded.push_back (std::move (sample));
+                    else if (denied
+                             && std::find (out.report.permissionDeniedFiles.begin(), out.report.permissionDeniedFiles.end(), paths[i])
+                                    == out.report.permissionDeniedFiles.end())
+                        out.report.permissionDeniedFiles.push_back (paths[i]);
                 }
                 const auto n = ++done;
                 loadtrace::step ((int) n, (int) paths.size(),

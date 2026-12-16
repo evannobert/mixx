@@ -133,6 +133,12 @@
 #include "core/HintMarkup.h"
 #include "core/SongStats.h"
 
+#if JUCE_MAC
+ #include <cerrno>
+ #include <fcntl.h>
+ #include <unistd.h>
+#endif
+
 #if JUCE_PLUGINHOST_VST3
 namespace juce
 {
@@ -8520,7 +8526,11 @@ void MainComponent::flpImported (const juce::File& file)
         updateTitle();
         playlist.showSongAfterOpen();
 
-        showMissingFiles (true);
+        const auto& blocked = engine.getImportReport().permissionDeniedFiles;
+        if (! blocked.empty() && ! platform::testMode())
+            promptPermissionDeniedSamples (blocked, file, true);
+        else
+            showMissingFiles (true);
         // FL opens Project info when the project's "Show on opening" box is on (event 0x0A, REA round 167g)
         if (engine.getSong().info.showOnOpen && platform::testMode())
             platform::testModeLog ("project info shown on open");
@@ -8554,6 +8564,27 @@ void MainComponent::showPluginsOff()
     if (auto* window = openToolWindow (makePluginsOffPanel (engine), tr ("Third-party plugins"), "pluginsOff"))
         window->setResizable (true, false);
 }
+
+namespace
+{
+bool isReadBlockedOnDisk (const juce::File& f)
+{
+   #if JUCE_MAC
+    if (! f.existsAsFile())
+        return false;
+    const int fd = ::open (f.getFullPathName().toRawUTF8(), O_RDONLY);
+    if (fd >= 0)
+    {
+        ::close (fd);
+        return false;
+    }
+    return errno == EPERM || errno == EACCES;
+   #else
+    juce::ignoreUnused (f);
+    return false;
+   #endif
+}
+} // namespace
 
 void MainComponent::openLynxProject (const juce::File& file, bool withoutPlugins)
 {
@@ -8612,7 +8643,29 @@ void MainComponent::openLynxProject (const juce::File& file, bool withoutPlugins
 
     if (persistent)
     {
-        showMissingFiles (true);
+        std::vector<std::string> blocked;
+       #if JUCE_MAC
+        const auto& songNow = engine.getSong();
+        auto checkPath = [&blocked] (const std::string& path) {
+            if (path.empty() || std::find (blocked.begin(), blocked.end(), path) != blocked.end())
+                return;
+            if (isReadBlockedOnDisk (platform::localFile (path)))
+                blocked.push_back (path);
+        };
+        for (const auto& c : songNow.channels)
+        {
+            checkPath (c.samplePath);
+            for (const auto& z : c.zones)
+                checkPath (z.path);
+        }
+        for (const auto& track : songNow.mixer)
+            for (const auto& fx : track.effects)
+                checkPath (fx.samplePath);
+       #endif
+        if (! blocked.empty() && ! platform::testMode())
+            promptPermissionDeniedSamples (blocked, file, false);
+        else
+            showMissingFiles (true);
         if (engine.getSong().info.showOnOpen && platform::testMode())
             platform::testModeLog ("project info shown on open");
         else if (engine.getSong().info.showOnOpen)
@@ -8927,6 +8980,87 @@ void MainComponent::showMissingFiles (bool afterOpening)
             if (safe != nullptr && afterOpening && fromFlp)
                 safe->showImportReport();
         });
+}
+
+void MainComponent::promptPermissionDeniedSamples (const std::vector<std::string>& blockedFiles, const juce::File& projectFile, bool isImport)
+{
+    juce::ignoreUnused (isImport);
+    if (blockedFiles.empty())
+    {
+        showMissingFiles (true);
+        return;
+    }
+
+    const auto firstBlocked = blockedFiles.front();
+    const auto openPrivacySettings = [] {
+        juce::URL ("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles").launchInDefaultBrowser();
+    };
+
+    auto options = juce::MessageBoxOptions()
+                       .withIconType (juce::MessageBoxIconType::WarningIcon)
+                       .withTitle (tr ("Permission needed to read project audio"))
+                       .withMessage (tr ("{0} audio file(s) exist on disk (for example in Google Drive / Cloud Storage or a "
+                                         "protected folder), but macOS blocked mixx from reading them.\n\n"
+                                         "Click \"Allow Folder Access...\" to grant access to this project folder, or click "
+                                         "\"Open Privacy Settings\" and enable mixx under Full Disk Access (or Files & "
+                                         "Folders) so cloud-synced projects play automatically.",
+                                         { juce::String ((int) blockedFiles.size()) }))
+                       .withButton (tr ("Allow Folder Access..."))
+                       .withButton (tr ("Open Privacy Settings"))
+                       .withButton (tr ("Not Now"));
+
+    juce::AlertWindow::showAsync (options, [safe = juce::Component::SafePointer<MainComponent> (this),
+                                            projectFile, firstBlocked, openPrivacySettings] (int result) {
+        if (safe == nullptr)
+            return;
+        if (result == 1)
+        {
+            safe->fileChooser = mixx::ui::makeFileChooser (tr ("Allow mixx to read this project folder"), projectFile.getParentDirectory());
+            mixx::ui::launchChooser (safe->fileChooser, juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                                      [safe, projectFile, firstBlocked, openPrivacySettings] (const juce::FileChooser& chooser) {
+                                          if (safe == nullptr)
+                                              return;
+                                          const auto folder = chooser.getResult();
+                                          if (folder == juce::File())
+                                          {
+                                              safe->showMissingFiles (true);
+                                              return;
+                                          }
+                                          if (! isReadBlockedOnDisk (platform::localFile (firstBlocked)))
+                                          {
+                                              safe->openFile (projectFile);
+                                              return;
+                                          }
+                                          auto retry = juce::MessageBoxOptions()
+                                                           .withIconType (juce::MessageBoxIconType::WarningIcon)
+                                                           .withTitle (tr ("Full Disk Access needed for Cloud Storage"))
+                                                           .withMessage (tr ("macOS still blocks Cloud Storage reads until mixx is "
+                                                                             "enabled in System Settings -> Privacy & Security -> "
+                                                                             "Full Disk Access.\n\n"
+                                                                             "Open Privacy Settings, turn on mixx, and reopen this project."))
+                                                           .withButton (tr ("Open Privacy Settings"))
+                                                           .withButton (tr ("Close"));
+                                          juce::AlertWindow::showAsync (retry, [safe, openPrivacySettings] (int r) {
+                                              if (r == 1)
+                                              {
+                                                  openPrivacySettings();
+                                                  if (safe != nullptr)
+                                                      ui::postHint ({ tr ("Enable mixx in Privacy Settings, then reopen the project"), {}, false, false }, 8000);
+                                              }
+                                              else if (safe != nullptr)
+                                                  safe->showMissingFiles (true);
+                                          });
+                                      });
+            return;
+        }
+        if (result == 2)
+        {
+            openPrivacySettings();
+            ui::postHint ({ tr ("Enable mixx in Privacy Settings, then reopen the project"), {}, false, false }, 8000);
+            return;
+        }
+        safe->showMissingFiles (true);
+    });
 }
 
 juce::PopupMenu MainComponent::makeSwitchAudioClipsMenu (bool selectedOnly)

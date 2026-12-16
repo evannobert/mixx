@@ -39,6 +39,7 @@ struct FlpImportReport
     int relocatedSamples = 0; // found on this PC at another place than the project saved (core/FlPluginDb.h)
     std::vector<MissingFile> missingFiles; // the samples not found, with the channels/effects that use them (core/MissingFiles.h)
     std::vector<std::pair<std::string, std::string>> relocatedFiles; // saved path → the copy found elsewhere on this PC
+    std::vector<std::string> permissionDeniedFiles; // samples that exist on disk but OS denied read access (e.g. macOS TCC)
 };
 
 struct FlpImportOptions
