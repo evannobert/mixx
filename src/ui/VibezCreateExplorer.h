@@ -2952,19 +2952,79 @@ public:
     if (window.__mixxTrackCache && window.__mixxTrackCache[slug] && (window.__mixxTrackCache[slug].audioUrl || window.__mixxTrackCache[slug].stemsUrl)) {
       return window.__mixxTrackCache[slug];
     }
+    const slugStr = String(slug);
     let tr = null;
+
+    // 1. Live Firestore SDK (if loaded & initialized in the page)
     try {
-      const headers = {};
-      if (mixxBearerToken) headers['Authorization'] = 'Bearer ' + mixxBearerToken;
-      const resp = await fetch(mixxApiBase + '/api/mixx/tracks/' + encodeURIComponent(slug), { headers });
-      if (resp.ok) tr = await resp.json();
+      if (window.firebase && typeof window.firebase.firestore === 'function') {
+        const fs = window.firebase.firestore();
+        const qSnap = await fs.collection('tracks').where('slug', '==', slugStr).limit(1).get();
+        if (qSnap && !qSnap.empty && qSnap.docs[0]) {
+          tr = qSnap.docs[0].data() || null;
+        } else {
+          const dSnap = await fs.collection('tracks').doc(slugStr).get();
+          if (dSnap && dSnap.exists) tr = dSnap.data() || null;
+        }
+      }
     } catch (_) {}
+
+    // 2. Fallback: Firestore REST runQuery on tracks where slug == slugStr
+    if (!tr) {
+      const qUrl = 'https://firestore.googleapis.com/v1/projects/vibez-73/databases/(default)/documents:runQuery';
+      const body = JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'tracks' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'slug' },
+              op: 'EQUAL',
+              value: { stringValue: slugStr }
+            }
+          },
+          limit: 1
+        }
+      });
+      const runFsQuery = async (withAuth) => {
+        const headers = { 'Content-Type': 'application/json' };
+        if (withAuth && mixxBearerToken) headers['Authorization'] = 'Bearer ' + mixxBearerToken;
+        return fetch(qUrl, { method: 'POST', headers, body });
+      };
+      try {
+        let resp = await runFsQuery(Boolean(mixxBearerToken));
+        if ((resp.status === 401 || resp.status === 403) && mixxBearerToken) {
+          resp = await runFsQuery(false);
+        }
+        if (resp.ok) {
+          const rows = await resp.json();
+          const fields = (Array.isArray(rows) && rows.length && rows[0].document && rows[0].document.fields)
+                           ? rows[0].document.fields : null;
+          if (fields) {
+            const unwrapVal = (v) => {
+              if (!v || typeof v !== 'object') return undefined;
+              if ('stringValue' in v) return v.stringValue;
+              if ('integerValue' in v) return Number(v.integerValue);
+              if ('doubleValue' in v) return Number(v.doubleValue);
+              if ('booleanValue' in v) return Boolean(v.booleanValue);
+              if ('nullValue' in v) return null;
+              return undefined;
+            };
+            tr = {};
+            for (const [k, v] of Object.entries(fields)) {
+              const uv = unwrapVal(v);
+              if (uv !== undefined) tr[k] = uv;
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
     if (!tr) return null;
     const rawArtist = tr.artist_name || tr.artist || tr.artist_handle || tr.handle || '';
-    const rawTitle = tr.title || slug;
+    const rawTitle = tr.title || slugStr;
     const formatted = formatDropTrackName(rawArtist, rawTitle, tr.bpm, tr.musical_key || tr.key);
     const info = {
-      slug: String(slug),
+      slug: slugStr,
       title: String(formatted),
       audioUrl: extractAudioUrl(tr),
       stemsUrl: extractStemsUrl(tr),
@@ -3891,6 +3951,22 @@ private:
                         if (rawName.contains ("/")) rawName = rawName.fromLastOccurrenceOf ("/", false, false);
                     }
                     auto ext = rawName.containsChar ('.') ? rawName.fromLastOccurrenceOf (".", true, false).toLowerCase() : juce::String();
+                    if (data.getSize() >= 4)
+                    {
+                        const auto* bytes = static_cast<const std::uint8_t*> (data.getData());
+                        if (bytes[0] == 'P' && bytes[1] == 'K' && bytes[2] == 0x03 && bytes[3] == 0x04)
+                            ext = ".zip";
+                        else if (bytes[0] == 'F' && bytes[1] == 'L' && bytes[2] == 'h' && bytes[3] == 'd')
+                            ext = ".flp";
+                        else if (data.getSize() >= 12
+                                 && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F'
+                                 && bytes[8] == 'W' && bytes[9] == 'A' && bytes[10] == 'V' && bytes[11] == 'E')
+                            ext = ".wav";
+                        else if (bytes[0] == 'f' && bytes[1] == 'L' && bytes[2] == 'a' && bytes[3] == 'C')
+                            ext = ".flac";
+                        else if (bytes[0] == 'O' && bytes[1] == 'g' && bytes[2] == 'g' && bytes[3] == 'S')
+                            ext = ".ogg";
+                    }
                     if (ext.isEmpty() || ext.length() > 6)
                         ext = isProject ? ".zip" : ".mp3";
                     auto baseName = titleHint.isNotEmpty() ? titleHint : rawName.upToLastOccurrenceOf (".", false, false);
@@ -3918,7 +3994,9 @@ private:
                     return;
                 }
 
-                const bool looksProject = isProject || downloaded.hasFileExtension (".zip;.mixx;.flp");
+                const bool isAudioExt = downloaded.hasFileExtension (".wav;.mp3;.flac;.ogg;.aif;.aiff;.m4a;.wv");
+                const bool looksProject = ! isAudioExt
+                                          && (isProject || downloaded.hasFileExtension (".zip;.mixx;.lynx;.flp;.als;.flm;.dawproject;.mid;.midi"));
                 safe->statusText = "Opened " + downloaded.getFileName();
                 safe->repaint();
 

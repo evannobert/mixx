@@ -8783,7 +8783,7 @@ void BrowserComponent::resized()
         const bool searching = searchBox.getText().trim().isNotEmpty() || similarTo != juce::File();
 
         // Far left: mixx logo
-        browserLogoRects()[this] = topBar.removeFromLeft (62).reduced (2, 1);
+        browserLogoRects()[this] = topBar.removeFromLeft (76).reduced (2, 1);
         topBar.removeFromLeft (6);
 
         // Far right: attached avatar label (vibezStrip)

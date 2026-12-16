@@ -8359,6 +8359,45 @@ void MainComponent::openFile (const juce::File& file)
         const auto project = ProjectPackage::extractZip (file, ProjectPackage::defaultExtractRoot(), error);
         if (project == juce::File())
         {
+            juce::ZipFile zip (file);
+            auto isAudioZipEntry = [] (const juce::String& name) {
+                const auto norm = name.replaceCharacter ('\\', '/');
+                if (norm.startsWithIgnoreCase ("__MACOSX/") || norm.containsIgnoreCase ("/__MACOSX/")
+                    || norm.fromLastOccurrenceOf ("/", false, false).startsWith ("._"))
+                    return false;
+                const auto ext = norm.fromLastOccurrenceOf (".", true, false).toLowerCase();
+                return ext == ".wav" || ext == ".mp3" || ext == ".flac" || ext == ".ogg"
+                       || ext == ".aif" || ext == ".aiff" || ext == ".m4a" || ext == ".wv";
+            };
+            bool hasAudio = false;
+            for (int i = 0; i < zip.getNumEntries(); ++i)
+                if (const auto* e = zip.getEntry (i); e != nullptr && isAudioZipEntry (e->filename))
+                {
+                    hasAudio = true;
+                    break;
+                }
+            if (hasAudio)
+            {
+                const auto extractRoot = ProjectPackage::defaultExtractRoot();
+                extractRoot.createDirectory();
+                const auto folder = extractRoot.getNonexistentChildFile (juce::File::createLegalFileName (file.getFileNameWithoutExtension()), {}, false);
+                if (folder.createDirectory() && zip.uncompressTo (folder, false).wasOk())
+                {
+                    juce::Array<juce::File> audioFiles;
+                    for (const auto& cand : folder.findChildFiles (juce::File::findFiles, true, "*"))
+                        if (isAudioZipEntry (cand.getRelativePathFrom (folder)))
+                            audioFiles.add (cand);
+                    audioFiles.sort();
+                    if (! audioFiles.isEmpty())
+                    {
+                        for (const auto& af : audioFiles)
+                            playlist.addAudioClipAtPlayhead (af);
+                        showPanel (Panel::playlist);
+                        ui::postHint ({ tr ("Imported stems"), file.getFileName(), false, false }, 5000);
+                        return;
+                    }
+                }
+            }
             juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, tr ("Could not open"), error);
             return;
         }
@@ -8439,6 +8478,14 @@ void MainComponent::openFile (const juce::File& file)
             }
             safe->flpImported (file);
         });
+        return;
+    }
+
+    if (file.hasFileExtension ("wav;mp3;flac;ogg;aif;aiff;m4a;wv"))
+    {
+        playlist.addAudioClipAtPlayhead (file);
+        showPanel (Panel::playlist);
+        ui::postHint ({ tr ("Added to Playlist"), file.getFileName(), false, false }, 4000);
         return;
     }
 
@@ -10697,7 +10744,54 @@ void MainComponent::saveToVibezAudio()
     cb.onOpenProject = [this] (const juce::File& f) {
         if (createWindow != nullptr)
             createWindow->setVisible (false);
+        if (f.hasFileExtension ("wav;mp3;flac;ogg;aif;aiff;m4a;wv"))
+        {
+            playlist.addAudioClipAtPlayhead (f);
+            showPanel (Panel::playlist);
+            ui::postHint ({ tr ("Added to Playlist"), f.getFileName(), false, false }, 4000);
+            return;
+        }
         confirmDiscard ([this, f] { openFile (f); });
+    };
+    cb.onOpenCloudProject = [this] (const juce::File& f, const juce::String& cloudSlug, const juce::String& cloudTitle) {
+        if (createWindow != nullptr)
+            createWindow->setVisible (false);
+        if (f.hasFileExtension ("wav;mp3;flac;ogg;aif;aiff;m4a;wv"))
+        {
+            playlist.addAudioClipAtPlayhead (f);
+            showPanel (Panel::playlist);
+            ui::postHint ({ tr ("Added to Playlist"), f.getFileName(), false, false }, 4000);
+            return;
+        }
+        confirmDiscard ([this, f, cloudSlug, cloudTitle] {
+            openFile (f);
+            activeCloudProjectSlug = cloudSlug;
+            activeCloudProjectTitle = cloudTitle;
+        });
+    };
+    cb.onOpenAudioFile = [this] (const juce::File& audioFile) {
+        if (createWindow != nullptr)
+            createWindow->setVisible (false);
+        playlist.addAudioClipAtPlayhead (audioFile);
+        showPanel (Panel::playlist);
+        ui::postHint ({ tr ("Added to Playlist"), audioFile.getFileName(), false, false }, 4000);
+    };
+    cb.onDropMediaAtScreenPos = [this] (const juce::File& f, juce::Point<int> screenPos, bool isProject) -> bool {
+        const bool isAudio = f.hasFileExtension ("wav;mp3;flac;ogg;aif;aiff;m4a;wv");
+        if (isProject && ! isAudio)
+        {
+            if (createWindow != nullptr)
+                createWindow->setVisible (false);
+            confirmDiscard ([this, f] { openFile (f); });
+            return true;
+        }
+        const auto localInPlaylist = playlist.getLocalPoint (nullptr, screenPos);
+        if (playlist.isShowing() && playlist.getLocalBounds().contains (localInPlaylist))
+            playlist.filesDropped ({ f.getFullPathName() }, localInPlaylist.x, localInPlaylist.y);
+        else
+            playlist.addAudioClipAtPlayhead (f);
+        showPanel (Panel::playlist);
+        return true;
     };
     cb.currentProjectName = [this] { return projectName; };
     cb.currentProjectBpm = [this] { return engine.getSong().bpm; };
